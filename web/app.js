@@ -1,6 +1,6 @@
 import * as C from './crypto.js';
 import { parseSms, parseStatementFile, parseRows, parseCas, resolveAcct, addTxn, idOf, BANK_NAMES, localDate, merchantKey, isNoise, ownRules, taught, vague, isCashIn } from './parse.js';
-import { DEFAULTS, withDefaults, CATS, ONE_OFF, friends, passThroughs, mergeKite, mergeCas, costOf, enrich, summary, merge, isSpend, spendOf, sumSpend, streak, addDays, balances, sipCheck } from './budget.js';
+import { DEFAULTS, withDefaults, CATS, tagsOf, investedOf, ONE_OFF, friends, passThroughs, mergeKite, mergeCas, costOf, enrich, summary, merge, isSpend, spendOf, sumSpend, streak, addDays, balances, sipCheck } from './budget.js';
 import { ic } from './icons.js';
 
 // ---- tiny IndexedDB key/value (CryptoKey objects are stored as non-extractable handles) ----
@@ -262,7 +262,7 @@ async function syncNow() {
 // ---- views ----
 const bar = (a, b, c = '') => `<div class="bar"><i style="width:0;${c}" data-s="width:${Math.min(100, b > 0 ? (a / b) * 100 : 0)}%"></i></div>`;
 const txRow = (t, extra = '') => `<div class="row" data-open="${esc(t.id)}" role="button" tabindex="0">${av(t.c)}
-  <div class="grow"><div>${esc(t.desc)}</div><div class="mute">${day(t.date, { day: 'numeric', month: 'short' })} · ${esc(nice(t.c))}${t.refund ? ' · refund' : ''}${t.friend ? ' · friend' : ''} · ${esc(t.acct)}</div></div>
+  <div class="grow"><div>${esc(t.desc)}</div><div class="mute">${day(t.date, { day: 'numeric', month: 'short' })} · ${esc(nice(t.c))}${t.refund ? ' · refund' : ''}${t.friend ? ' · friend' : ''} · ${esc(t.acct)}${t.note ? ` · ${esc(t.note)}` : ''}</div></div>
   <div class="amt"><div class="n ${t.dir === 'cr' ? 'pos' : ''}">${t.dir === 'cr' ? '+' : ''}${inr2(t.amt)}</div>${extra}</div></div>`;
 
 function insight(L, r, s, today) {
@@ -456,7 +456,7 @@ function pickCat(id, cat) {
 function searchResults(all) {
   const words = S.q.toLowerCase().split(/\s+/).filter(Boolean).map(w => (/^[\d,.]+$/.test(w) ? w.replace(/,/g, '') : w));
   const hits = all.filter(t => {
-    const hay = [t.desc, t.raw, t.ref, t.id, t.amt, t.amt.toFixed(2), t.date, day(t.date, { day: 'numeric', month: 'short', year: 'numeric' }), nice(t.c), label(t.acct)].join(' ').toLowerCase();
+    const hay = [t.desc, t.raw, t.note, t.ref, t.id, t.amt, t.amt.toFixed(2), t.date, day(t.date, { day: 'numeric', month: 'short', year: 'numeric' }), nice(t.c), label(t.acct)].join(' ').toLowerCase();
     return words.every(w => hay.includes(w));
   });
   if (!hits.length) return '<section class="card"><p class="mute">No matches. Try part of a name, an amount or a UPI reference.</p></section>';
@@ -524,6 +524,8 @@ function payBody(t, sh) {
   return head + (detail && !t.vague ? `<p class="q">Who is this?</p>${who(t.friend ? 'friend' : t.c === 'Transfer' ? 'me' : 'shop')}` : '')
     + `<p class="q">${q}</p><div class="catgrid">${pickFor(t).map(c => `<button data-pick="${c}" style="${col(c)}"${detail && t.c === c ? ' aria-pressed="true"' : ''}>${icon(c)}${catLabel(t, c)}</button>`).join('')}</div>
     <p class="mute hint">${hint}</p>`
+    + (detail ? `<label>Note<input data-note="${esc(t.id)}" value="${esc(t.note || '')}" placeholder="e.g. dinner with Sam #goa" autocomplete="off"></label>
+      <p class="mute hint">#words are tags: search one to see its payments and total.</p>` : '')
     + (detail ? `<div style="display:flex;gap:8px">${t.src === 'manual' ? `<button class="btn ghost" data-del="${esc(t.id)}" style="flex:1;color:var(--bad)">Delete</button>` : ''}<button class="btn" data-act="sheetclose" style="flex:1">Done</button></div>` : skip);
 }
 
@@ -618,6 +620,8 @@ const views = {
       lending: ['Lending', t => t.c === 'Lending'], sort: ['To sort', t => sortIds.has(t.id)] };
     const shown = m.filter((F[S.filter] ?? F.all)[1]), byDay = {};
     for (const t of shown) (byDay[t.date] ??= []).push(t);
+    const tags = {};
+    for (const t of all) for (const g of tagsOf(t)) tags[g] = (tags[g] || 0) + spendOf(t);
     const fr = friends(all), frShown = S.allFriends ? fr : fr.slice(0, 3), net = fr.reduce((a, g) => a + g.net, 0);
     // ponytail: renders the whole month (~100-300 rows); paginate if a month ever gets into thousands
     return `<form class="search" data-form="search" role="search"><input type="search" name="q" data-search value="${esc(S.q || '')}" placeholder="Search payee, amount, UPI ref…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search transactions"><button type="button" class="clr" data-act="clearsearch" aria-label="Clear search">${ic('x')}</button></form>
@@ -625,7 +629,8 @@ const views = {
       <div class="mnav"><button data-act="mprev" aria-label="Previous month">${ic('chev-l')}</button><b>${day(S.month + '-01', { month: 'long', year: 'numeric' })}</b>
         <button data-act="mnext" aria-label="Next month"${S.month >= localDate().slice(0, 7) ? ' disabled' : ''}>${ic('chev-r')}</button></div>
       <div class="stats"><div><div class="mute">Spent</div><div class="big" style="font-size:26px">${inr(sumSpend(m))}</div></div>
-      <div><div class="mute">Received</div><div class="big pos" style="font-size:26px">${inr(sumAmt(m.filter(t => t.dir === 'cr' && t.c.startsWith('Income:'))))}</div></div></div></section>
+      <div><div class="mute">Received</div><div class="big pos" style="font-size:26px">${inr(sumAmt(m.filter(t => t.dir === 'cr' && t.c.startsWith('Income:'))))}</div></div>
+      <div><div class="mute">Invested</div><div class="big" style="font-size:26px">${inr(investedOf(m))}</div></div></div></section>
     ${passCard(all)}
     ${sort.length ? `<a href="#" class="banner" data-act="sort">${ic('tag')}<span><b>${sort.length} payment${sort.length > 1 ? 's' : ''} to sort</b><br><span class="mute">One tap each · friends get asked per payment</span></span>${ic('chev-r')}</a>` : ''}
     <div class="filters" role="toolbar" aria-label="Filter">${Object.entries(F).map(([k, [l]]) => `<button data-filter="${k}" aria-pressed="${S.filter === k}">${l}${k === 'sort' && sort.length ? ` · ${sort.length}` : ''}</button>`).join('')}</div>
@@ -633,6 +638,8 @@ const views = {
       ${frShown.map(g => `<div class="row">${av('Lending')}<div class="grow"><div>${esc(g.name)}</div><div class="mute">${g.net > 0 ? 'owes you' : 'you owe'} · ${g.n} payment${g.n > 1 ? 's' : ''}</div></div>
       <div class="amt n ${g.net > 0 ? 'pos' : 'neg'}">${inr(Math.abs(g.net))}</div></div>`).join('')}
       ${fr.length > 3 ? `<button class="link" data-act="allfriends">${S.allFriends ? 'Show fewer' : `Show all ${fr.length}`}</button>` : ''}</section>` : ''}
+    ${S.filter === 'all' && Object.keys(tags).length ? `<section class="card"><h2>Tags</h2><div class="filters" style="flex-wrap:wrap;margin:0">${Object.entries(tags).sort((a, b) => b[1] - a[1])
+      .map(([g, v]) => `<button data-tagq="${esc(g)}">${esc(g)} · ${inr(v)}</button>`).join('')}</div></section>` : ''}
     ${Object.entries(byDay).map(([d, ts]) => `<section class="card"><h2>${day(d)} <b class="n">${inr(sumSpend(ts))}</b></h2>${ts.map(t => txRow(t)).join('')}</section>`).join('')
       || `<section class="card"><p class="mute">${S.filter === 'all' ? 'Nothing this month. Tap + to add.' : 'Nothing here this month.'}</p></section>`}
     `}</div><div style="height:72px"></div>`;
@@ -717,6 +724,7 @@ const views = {
         <div class="raw">${esc(u.text)}</div></div><button class="link" data-dun="${esc(k)}">Dismiss</button></div>`).join('') + '<p class="mute hint">Send these to me to teach the app the format.</p>', true) : ''))
     + group('Data & security', row('swap', 'Sync', S.lastSync ? `Synced ${S.lastSync}` : 'Not yet', `<button class="btn" data-act="sync" style="width:100%">Sync now</button>`)
       + row('file', 'Encrypted backup', 'Download', `<p class="mute">A file only your passphrase can open. Keep it somewhere safe.</p><button class="btn" data-act="backup" style="width:100%">Download backup</button>`)
+      + row('list', 'Export transactions', 'CSV', `<p class="mute">Every transaction as a spreadsheet file, for your own records. The file is not encrypted: keep it private.</p><button class="btn" data-act="csv" style="width:100%">Download CSV</button>`)
       + row('lock', 'Auto-lock', S.lockMins === 0 ? 'Never' : 'After ' + LOCK_CHOICES.find(([m]) => m === (S.lockMins ?? 5))[1], `<p class="mute">Locks after this long without a tap, and when you come back after that long. Locked, this device holds only encrypted data.</p>
         <div class="filters" style="margin:10px 0;flex-wrap:wrap">${LOCK_CHOICES.map(([m, l]) => `<button data-act="lockmins" data-mins="${m}" aria-pressed="${(S.lockMins ?? 5) === m}">${l}</button>`).join('')}</div>
         <button class="btn" data-act="lock" style="width:100%">Lock now</button>`)
@@ -779,7 +787,7 @@ document.addEventListener('click', async e => {
   if (who) return setWho(sheetId(), who.dataset.who);
   const add = e.target.closest('[data-add]');
   if (add) { S.sheet.form = add.dataset.add || null; return renderSheet(); }
-  const el = e.target.closest('[data-tab],[data-act],[data-del],[data-delh],[data-dun],[data-open],[data-filter],[data-forget],[data-day],[data-income],[data-pass],[data-edith]');
+  const el = e.target.closest('[data-tab],[data-act],[data-del],[data-delh],[data-dun],[data-open],[data-filter],[data-forget],[data-day],[data-income],[data-pass],[data-edith],[data-tagq]');
   if (e.target.closest('.sheet') && !el?.closest('.sheet')) return; // inside the sheet: only its own buttons act, never the backdrop's close
   if (!el) return;
   e.preventDefault();
@@ -836,6 +844,7 @@ document.addEventListener('click', async e => {
     await kv.set('kiteWaiting', Date.now());
     location.href = j.url;
   }
+  else if (d.tagq) { S.q = d.tagq; render(); scrollTo(0, 0); }
   else if (d.act === 'clearsearch') { S.q = ''; document.activeElement?.blur(); render(); } // back to the month view
   else if (d.forget) change(doc => (doc.learned[d.forget] = { deleted: true, updatedAt: now }));
   else if (d.act === 'copyurl') { await navigator.clipboard.writeText(location.origin + '/api/inbox'); status('URL copied'); }
@@ -855,9 +864,13 @@ document.addEventListener('click', async e => {
   else if (d.act === 'biounlock') bioUnlock().catch(err => status(err.name === 'NotAllowedError' ? 'Cancelled. Use your passphrase.' : err.message));
   else if (d.act === 'backup') {
     const { salt } = await (await fetch('/api/salt')).json();
-    const a = Object.assign(document.createElement('a'), { download: `finance-backup-${shownDay}.json`,
-      href: URL.createObjectURL(new Blob([JSON.stringify({ salt, blob: await C.encrypt(S.encKey, S.doc) })], { type: 'application/json' })) });
-    a.click();
+    download(`finance-backup-${shownDay}.json`, JSON.stringify({ salt, blob: await C.encrypt(S.encKey, S.doc) }), 'application/json');
+  }
+  else if (d.act === 'csv') {
+    // a text cell starting with = + - @ would run as a formula in a spreadsheet (payee names come from SMS anyone can send)
+    const q = v => `"${String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
+    const rows = list().map(t => [t.date, label(t.acct), t.dir === 'dr' ? 'Debit' : 'Credit', t.amt.toFixed(2), q(t.desc), q(nice(t.c)), q(t.note), q(t.raw)].join(','));
+    download(`hisaabdaar-${shownDay}.csv`, ['Date,Account,Type,Amount,Payee,Category,Note,Bank text', ...rows].join('\r\n'), 'text/csv');
   }
 });
 
@@ -872,6 +885,7 @@ document.addEventListener('change', e => {
   if (el.dataset.remember !== undefined && S.sheet) { S.sheet.remember = el.checked; return; }
   if (el.id === 'month') { S.month = el.value || S.month; render(); }
   else if (el.dataset.cat) setCat(el.dataset.cat, el.value);
+  else if (el.dataset.note && S.doc.txns[el.dataset.note]) change(doc => Object.assign(doc.txns[el.dataset.note], { note: el.value.trim().slice(0, 300), updatedAt: Date.now() }));
 });
 
 document.addEventListener('submit', async e => {
@@ -1031,6 +1045,8 @@ async function finish() {
   document.activeElement?.blur();
   render();
 }
+
+const download = (name, text, type) => Object.assign(document.createElement('a'), { download: name, href: URL.createObjectURL(new Blob([text], { type })) }).click();
 
 function notice(ok, title, msg, ms = 10000) {
   const box = $('#notice');

@@ -145,6 +145,32 @@ test('details: tap a row → change category → Done; manual entries can be del
   assert.equal(list().find(t => t.id === 'm'), undefined);
 });
 
+test('notes: typed in the details sheet, shown on the row, searchable; #words are tags with a running total', async () => {
+  await fresh([tx('a', today, 1200, 'dr', 'IRCTC'), tx('b', today, 300, 'dr', 'Swiggy'), tx('c', today, 50, 'dr', 'Chai Point')]);
+  await tap({ open: 'a' });
+  assert.ok(has(sheet(), 'data-note="a"'), 'note field in the details sheet');
+  for (const [id, note] of [['a', 'train to Goa #goa'], ['b', 'Dinner #Goa #friends']]) on.change({ target: { dataset: { note: id }, value: note } });
+  assert.ok(text(views.txns()).includes('train to Goa'), 'note shown on the row');
+  assert.ok(has(views.txns(), 'data-tagq="#goa"') && text(views.txns()).includes('#goa · ₹1,500'), 'tags card with totals (case-insensitive)');
+  await tap({ tagq: '#goa' });
+  assert.equal(S.q, '#goa');
+  assert.match(text(views.txns()), /2 matches · net spending ₹1,500\.00/);
+  await tap({ act: 'clearsearch' });
+});
+
+test('export: every transaction as CSV; a payee that looks like a formula is kept as text', async () => {
+  await fresh([tx('a', today, 99.5, 'dr', '=HYPERLINK("x")', { note: 'say "hi"' }), tx('b', today, 2000, 'cr', 'ACME LTD')]);
+  let blob;
+  const orig = URL.createObjectURL;
+  URL.createObjectURL = b => ((blob = b), 'blob:x');
+  try { await tap({ act: 'csv' }); } finally { URL.createObjectURL = orig; }
+  const csv = await blob.text();
+  assert.equal(csv.split('\r\n')[0], 'Date,Account,Type,Amount,Payee,Category,Note,Bank text');
+  assert.ok(csv.includes(`${today},ICICI ••321,Debit,99.50,"'=HYPERLINK(""x"")"`), csv);
+  assert.ok(csv.includes('"say ""hi"""'));
+  assert.equal(csv.split('\r\n').length, 3);
+});
+
 test('amounts show to two decimals: ₹1,234.50/- (rows, details, account balances)', async () => {
   await fresh([tx('a', today, 1234.5, 'dr', 'Go Grab', { bal: 19367.38 })]);
   assert.ok(text(views.txns()).includes('₹1,234.50/-'));

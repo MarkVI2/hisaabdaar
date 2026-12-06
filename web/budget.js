@@ -65,7 +65,7 @@ export function enrich(txns, s, learned = {}) {
   const own = [...new Set(out.map(t => t.acct.split('-')[1]).filter(d => /^\d{3,}$/.test(d)))];
   const mine = cp => cp && own.some(o => cp.endsWith(o) || o.endsWith(cp));
   for (const t of out) if (tr.has(t.id) || (!t.cat && mine(t.cp))) t.c = 'Transfer';
-  // Refunds: money back from the payee you just paid, same amount, same account, within 7 days (a failed vend, a cancelled
+  // Refunds: money back from the payee you just paid, same amount, same account, within 30 days (a failed vend, a returned
   // order). It takes the payment's category, so the two cancel out in spending. Partial refunds stay with you to sort.
   const same = (a, b) => { const x = merchantKey(a.desc), y = merchantKey(b.desc); return x && (x === y || (Math.min(x.length, y.length) >= 6 && (x.startsWith(y) || y.startsWith(x)))); };
   const paired = new Set();
@@ -73,11 +73,16 @@ export function enrich(txns, s, learned = {}) {
   for (const c of out.filter(t => t.dir === 'cr' && !t.cat && !named(t)).sort((a, b) => a.date.localeCompare(b.date))) {
     // same payee, or the same UPI reference as the payment (a UPI reversal carries the original's reference)
     const d = out.find(d => d.dir === 'dr' && !paired.has(d.id) && d.acct === c.acct && Math.abs(d.amt - c.amt) < 0.005 && (same(d, c) || (c.ref && c.ref === d.ref))
-      && d.date <= c.date && Date.parse(c.date) - Date.parse(d.date) <= 7 * 864e5 && spendOf(d) > 0);
+      && d.date <= c.date && Date.parse(c.date) - Date.parse(d.date) <= 30 * 864e5 && spendOf(d) > 0);
     if (d) { paired.add(d.id); Object.assign(c, { c: d.c, refund: true, ask: false }); }
   }
   return out.sort((a, b) => b.date.localeCompare(a.date) || (b.at || 0) - (a.at || 0));
 }
+
+// Your note on a payment; #words in it are tags ("dinner #goa"). A tag's payments add up like a trip or project budget.
+export const tagsOf = t => [...new Set(String(t.note || '').toLowerCase().match(/#[\p{L}\p{N}_-]+/gu) ?? [])];
+// Invested in a period: money put into investments minus money taken back out.
+export const investedOf = ts => ts.reduce((a, t) => a + (/^Invest:/.test(t.c) ? (t.dir === 'dr' ? t.amt : -t.amt) : 0), 0);
 
 const sumAll = a => a.reduce((x, t) => x + t.amt, 0);
 export const fundsMonth = (date, grace = 5) => (+date.slice(8) <= grace ? date.slice(0, 7) : addDays(date.slice(0, 8) + '28', 7).slice(0, 7));

@@ -436,6 +436,10 @@ test('refunds: a failed vend paid back by the same payee cancels the spend; part
   assert.equal(by.x.refund, undefined);
   assert.equal(summary(L, DEFAULTS, '2026-12-05').spentBefore, 40 - 0, 'the refunded 30 nets out; the 40 stays (partial refund not assumed)');
   assert.equal(passThroughs(L).length, 0, 'money back from the same payee is never "pass-through"');
+  // a returned order is refunded weeks later: within 30 days it still pairs, after that it's asked about
+  const late = enrich(Object.fromEntries([tx('o', '2026-11-01', 999, 'dr', 'ICICI-321', 'Myntra'), tx('b', '2026-11-21', 999, 'cr', 'ICICI-321', 'Myntra'),
+    tx('o2', '2026-09-01', 500, 'dr', 'ICICI-321', 'Ajio'), tx('b2', '2026-10-15', 500, 'cr', 'ICICI-321', 'Ajio')].map(t => [t.id, t])), DEFAULTS);
+  assert.deepEqual(late.filter(t => t.refund).map(t => t.id), ['b']);
 });
 
 test('funding one account from another to pay for something: the transfer is not spending, the purchase counts once', () => {
