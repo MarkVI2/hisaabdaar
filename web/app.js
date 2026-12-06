@@ -797,7 +797,7 @@ const views = {
         <div class="raw">${esc(u.text)}</div></div><button class="link" data-dun="${esc(k)}">Dismiss</button></div>`).join('') + '<p class="mute hint">Send these to me to teach the app the format.</p>', true) : ''))
     + group('Mailbox', row('clip', 'Gmail', 'Setup', `<ol class="steps"><li>On a computer, open <b>script.google.com</b> → New project → replace the code with this script: <button class="link" data-act="gmailscript">Copy script</button></li>
         <li>Save, pick <code>setup</code> next to Run, and allow access once.</li></ol>
-        <p class="mute hint">Every 5 minutes it looks for mail from banks, card issuers, CDSL, NSDL, CAMS and KFintech (and anything you label <code>Hisaabdaar</code>):
+        <p class="mute hint">Four times a day it looks for mail from banks, card issuers, CDSL, NSDL, CAMS and KFintech (and anything you label <code>Hisaabdaar</code>):
         statements and CAS PDFs come here, alerts are read like SMS. It takes only mail that Gmail confirms (DMARC) really comes from those
         domains, so a look-alike sender is ignored; label such mail yourself if it's genuine. The first run looks back 30 days. The script runs in your own Google account
         and holds your SMS token, which can only add messages. Replacing the token means pasting the script again.</p>`)
@@ -1151,7 +1151,7 @@ async function finish() {
 }
 
 // Your mailbox: a Google Apps Script in your own Google account (your server can't receive mail without a paid domain)
-// looks every 5 minutes for mail from banks, card issuers and depositories, and anything you label "Hisaabdaar". PDFs
+// looks four times a day for mail from banks, card issuers and depositories, and anything you label "Hisaabdaar". PDFs
 // (statements, CAS) go to /api/docs; alerts without one go to the SMS inbox. The first run looks back 30 days.
 // ponytail: only an alert's first 600 characters are sent: alerts say it up front, and footers ("never share your OTP") read as noise.
 const gmailScript = () => `// Hisaabdaar: sends bank, card and investment mail from this Gmail to your app. Run setup once.
@@ -1160,7 +1160,12 @@ const URL = '${location.origin}/api', TOKEN = '${S.doc.inbox.token}';
 const SENDERS = ['hdfcbank.net', 'hdfcbank.com', 'icicibank.com', 'sc.com', 'sbi.co.in', 'sbicard.com', 'axisbank.com', 'kotak.com',
   'idfcfirstbank.com', 'yesbank.in', 'indusind.com', 'bankofbaroda.co.in', 'pnb.co.in', 'unionbankofindia.bank', 'aubank.in', 'federalbank.co.in',
   'getonecard.app', 'americanexpress.com', 'cdslstatement.com', 'cdslindia.com', 'nsdl.co.in', 'nsdl.com', 'camsonline.com', 'kfintech.com', 'mfcentral.com'];
-function setup() { ScriptApp.newTrigger('check').timeBased().everyMinutes(5).create(); check(); }
+// Runs check() every 6 hours. Running setup again replaces the schedule instead of adding a second one.
+function setup() {
+  for (const t of ScriptApp.getProjectTriggers()) if (t.getHandlerFunction() === 'check') ScriptApp.deleteTrigger(t);
+  ScriptApp.newTrigger('check').timeBased().everyHours(6).create();
+  check();
+}
 // Anyone can put "icicibank.com" in a display name or register a look-alike domain. Mail counts only when Gmail's own check
 // (DMARC, in the first Authentication-Results header: Gmail adds it on top) passed for a domain in SENDERS, or you labelled it.
 function trusted(m, labelled) {

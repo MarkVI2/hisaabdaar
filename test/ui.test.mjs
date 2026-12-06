@@ -233,11 +233,13 @@ test('mailbox: the copied Apps Script sends finance mail once: PDFs as documents
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k], setProperty: (k, v) => (props[k] = v) }) },
     UrlFetchApp: { fetch: (url, o) => { if (code === 200) posts.push([url, o.headers.Authorization, JSON.parse(o.payload)]); return { getResponseCode: () => code, getContentText: () => '' }; } },
     Utilities: { base64Encode: b => Buffer.from(b).toString('base64') },
-    ScriptApp: { newTrigger: () => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => (props.every = n) }) }) }) },
+    ScriptApp: { getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
+      newTrigger: fn => ({ timeBased: () => ({ everyHours: h => ({ create: () => triggers.push({ getHandlerFunction: () => fn, hours: h }) }) }) }) },
   };
   const run = fn => new Function(...Object.keys(fakes), clip + `\n${fn}();`)(...Object.values(fakes));
+  const triggers = [{ getHandlerFunction: () => 'check', minutes: 5 }, { getHandlerFunction: () => 'other' }]; // an older setup's schedule
   run('setup');
-  assert.equal(props.every, 5);
+  assert.deepEqual(triggers.map(t => [t.getHandlerFunction(), t.hours ?? t.minutes]), [['other', undefined], ['check', 6]], 'every 6 hours, replacing the old schedule');
   assert.match(queries[0], /^newer_than:30d \(from:\(hdfcbank\.net OR .*cdslstatement\.com.* OR kfintech\.com.*\) OR label:Hisaabdaar\)$/, 'first run: the last 30 days');
   assert.deepEqual(posts.map(([u, a, b]) => [u, a, b.from]), [['https://finance.test/api/inbox', 'Bearer tok', 'Bank <alerts@hdfcbank.net>'], ['https://finance.test/api/docs', 'Bearer tok', 'Bank <alerts@hdfcbank.net>'],
     ['https://finance.test/api/inbox', 'Bearer tok', 'Co-op Bank <alerts@tinybank.example>']], 'an alert, a PDF and the mail you labelled; no marketing, nothing too old, no spoofed sender');
