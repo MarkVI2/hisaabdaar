@@ -1,6 +1,6 @@
 import * as C from './crypto.js';
-import { parseSms, parseStatementFile, parseRows, resolveAcct, addTxn, idOf, BANK_NAMES, localDate, merchantKey, isNoise, ownRules, taught, vague, isCashIn } from './parse.js';
-import { DEFAULTS, withDefaults, CATS, ONE_OFF, friends, passThroughs, mergeKite, costOf, enrich, summary, merge, isSpend, spendOf, sumSpend, streak, addDays, balances, sipCheck } from './budget.js';
+import { parseSms, parseStatementFile, parseRows, parseCas, resolveAcct, addTxn, idOf, BANK_NAMES, localDate, merchantKey, isNoise, ownRules, taught, vague, isCashIn } from './parse.js';
+import { DEFAULTS, withDefaults, CATS, ONE_OFF, friends, passThroughs, mergeKite, mergeCas, costOf, enrich, summary, merge, isSpend, spendOf, sumSpend, streak, addDays, balances, sipCheck } from './budget.js';
 import { ic } from './icons.js';
 
 // ---- tiny IndexedDB key/value (CryptoKey objects are stored as non-extractable handles) ----
@@ -551,6 +551,19 @@ function addBody(form) {
       <button class="btn" style="width:100%">Import</button></form>`;
 }
 
+// After a CAS import: every line of the statement, and whether the app has it.
+function casReport(cas, report) {
+  const sum = cas.holdings.reduce((a, l) => a + l.value, 0), ok = cas.total == null || Math.abs(sum - cas.total) < 1;
+  const say = r => ({ added: 'Added', kite: r.ok ? 'In Kite sync, same units' : `Kite shows ${+r.have.toFixed(3)} units`,
+    hand: r.ok ? 'Added by hand, same units' : `You entered ${+r.have.toFixed(3)} units`, notkite: 'Not in your Kite holdings: tap Sync from Kite' }[r.status]);
+  const good = r => r.status === 'added' || r.ok;
+  return `<p class="q" style="margin-top:0">CAS${cas.date ? ` as on ${day(cas.date, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</p>
+    <p class="mute">${cas.holdings.length} holding${cas.holdings.length > 1 ? 's' : ''} worth ${inr2(sum)}${cas.total == null ? '' : ok ? ", the statement's own total" : `, but the statement's total is ${inr2(cas.total)}: some lines weren't read`}.</p>
+    ${report.map(r => `<div class="row">${av(r.type === 'mf' ? 'Invest:MF' : 'Invest:Stocks')}<div class="grow"><div>${esc(r.name)}</div>
+      <div class="mute">${+r.qty} units · ${esc(r.dp ? r.dp.split(' ')[0] : 'MF folio')} · <span style="color:var(${good(r) ? '--good' : '--warn'})">${say(r)}</span></div></div><div class="amt n">${inr(r.value)}</div></div>`).join('')}
+    <button class="btn" data-act="sheetclose" style="width:100%;margin-top:12px">Done</button>`;
+}
+
 const views = {
   today() {
     const today = shownDay, L = list(), s = S.doc.settings, r = summary(L, s, today), st = streak(L, s, today);
@@ -627,16 +640,16 @@ const views = {
 
   invest() {
     const hs = Object.values(S.doc.holdings).filter(h => !h.deleted);
-    let val = 0, cost = 0;
+    let val = 0, cost = 0, costed = 0;
     const rows = hs.map(h => {
       const p = S.prices[h.type + h.code] ?? h.lastPrice, v = p ? p * h.qty : null, c = costOf(h, p);
-      if (v != null) { val += v; cost += c; }
+      if (v != null) { val += v; if (c != null) { cost += c; costed += v; } }
       return `<div class="row">${av(h.type === 'mf' ? 'Invest:MF' : 'Invest:Stocks')}<div class="grow"><div>${esc(h.name || S.names[h.type + h.code] || h.code)}</div>
-        <div class="mute">${+h.qty} × ${p ? inr2(p) : '…'}${h.src === 'kite' ? ' · Kite' : ` · <a href="#" data-edith="${esc(h.id)}">edit</a> · <a href="#" data-delh="${esc(h.id)}">remove</a>`}</div></div>
-        <div class="amt"><div class="n">${v != null ? inr(v) : '…'}</div>${v != null ? `<div class="n ${v < c ? 'neg' : 'pos'}" style="font-size:13px">${v >= c ? '▲' : '▼'} ${inr(Math.abs(v - c))}</div>` : ''}</div></div>`;
+        <div class="mute">${+h.qty} × ${p ? inr2(p) : '…'}${h.src === 'kite' ? ' · Kite' : h.src === 'cas' ? ` · CAS ${h.asOf ? day(h.asOf, { day: 'numeric', month: 'short' }) : ''}${h.dp ? ` · ${esc(h.dp.split(' ')[0])}` : ''} · <a href="#" data-delh="${esc(h.id)}">remove</a>` : ` · <a href="#" data-edith="${esc(h.id)}">edit</a> · <a href="#" data-delh="${esc(h.id)}">remove</a>`}</div></div>
+        <div class="amt"><div class="n">${v != null ? inr(v) : '…'}</div>${v != null && c != null ? `<div class="n ${v < c ? 'neg' : 'pos'}" style="font-size:13px">${v >= c ? '▲' : '▼'} ${inr(Math.abs(v - c))}</div>` : ''}</div></div>`;
     }).join('');
     const bal = balances(list(), S.doc.anchors);
-    const cash = Object.values(bal).reduce((a, b) => a + (b || 0), 0), pl = val - cost;
+    const cash = Object.values(bal).reduce((a, b) => a + (b || 0), 0), pl = costed - cost;
     return `<section class="hero"><div class="lab">Net worth</div><div class="big">${inr(cash + val)}</div>
       <div class="chips" style="margin-top:12px"><span class="chip">${ic('bank')} Bank ${inr(cash)}</span><span class="chip">${ic('trend')} Holdings ${inr(val)}</span>
       <span class="chip">${pl >= 0 ? '▲' : '▼'} P&amp;L ${inr(Math.abs(pl))}${cost ? ` (${((pl / cost) * 100).toFixed(1)}%)` : ''}</span></div></section>
@@ -650,7 +663,10 @@ const views = {
       <label>Quantity / units<input name="qty" type="number" step="any" min="0" required></label>
       <label>Total invested ₹<input name="invested" type="number" step="any" min="0" inputmode="decimal" required></label></div>
       <p class="mute" style="margin-top:8px">Stocks: NSE symbol + <code>.NS</code>. Mutual funds: AMFI scheme code (search on mfapi.in).</p>
-      <button class="btn">Add</button></form></details>`;
+      <button class="btn">Add</button></form></details>
+    <details class="card"><summary>Import a CAS (PDF)</summary><form data-form="cas">
+      <p class="mute" style="margin-top:8px">CDSL: cdslindia.com → CAS, or the monthly email. Each holding is checked against what is here: Kite and hand-added ones are not added twice.</p>
+      <label>File<input name="file" type="file" accept=".pdf,application/pdf" required></label><button class="btn">Import</button></form></details>`;
   },
 
   settings() {
@@ -743,10 +759,11 @@ function checkDay() {
 }
 
 async function loadPrices() {
-  const hs = Object.values(S.doc.holdings).filter(h => !h.deleted && !S.prices[h.type + h.code] && !(h.type === 'mf' && !/^\d+$/.test(h.code)));
+  const isin = c => /^IN[EF][A-Z0-9]{9}$/.test(c); // a CAS line whose code wasn't found, or a Kite fund
+  const hs = Object.values(S.doc.holdings).filter(h => !h.deleted && !S.prices[h.type + h.code] && (h.type !== 'mf' || /^\d+$/.test(h.code) || isin(h.code)));
   await Promise.all(hs.map(async h => {
     try {
-      const r = await api(`/quote?${h.type === 'mf' ? 'mf' : 's'}=${encodeURIComponent(h.code)}`);
+      const r = await api(`/quote?${isin(h.code) ? 'isin' : h.type === 'mf' ? 'mf' : 's'}=${encodeURIComponent(h.code)}`);
       if (r.ok) { const j = await r.json(); S.prices[h.type + h.code] = j.price; if (j.name) S.names[h.type + h.code] = j.name; }
     } catch {}
   }));
@@ -894,6 +911,20 @@ document.addEventListener('submit', async e => {
       change(doc => (doc.holdings[id] = { id, type: v.type, code: v.code.trim().toUpperCase(), qty, invested, avg: invested / qty, updatedAt: now }));
       if (v.id) closeSheet();
       loadPrices();
+    }
+    if (form.dataset.form === 'cas') {
+      status('Reading…');
+      const cas = parseCas(await (await import('./pdf.js')).readPdf(new Uint8Array(await v.file.arrayBuffer())));
+      if (!cas.holdings.length) throw new Error('No holdings found. Is this a CDSL or NSDL CAS?');
+      status('Matching…');
+      const quote = i => api('/quote?isin=' + i).then(r => r.json()).catch(() => null); // offline: matched by ISIN only
+      const resolved = Object.fromEntries(await Promise.all([...new Set(cas.holdings.map(l => l.isin))].map(async i => [i, await quote(i)])));
+      const { holdings, report } = mergeCas(S.doc.holdings, cas, resolved, now);
+      change(doc => (doc.holdings = holdings));
+      S.prices = {}; loadPrices();
+      S.sheet = { mode: 'html', html: casReport(cas, report) };
+      renderSheet();
+      status('');
     }
     if (form.dataset.form === 'sms') {
       const t = ownAccount(parseSms(v.text, ''), [...new Set(list().map(x => x.acct))]);

@@ -265,14 +265,26 @@ export default {
     if (p === '/api/remind' && m === 'PUT') { const b = await req.json(); await kvSet(db, 'remind', { day: +b.day, date: String(b.date), need: !!b.need, checkedAt: Date.now() }); return json({ ok: true }); }
 
     // Price proxy (adds CORS + 15 min edge cache). Stocks: Yahoo symbol e.g. RELIANCE.NS. MF: AMFI scheme code via mfapi.in.
+    // isin (from a CAS): a fund's AMFI scheme code and NAV from AMFI's daily list, or a share's NSE / BSE symbol from Yahoo.
     if (p === '/api/quote') {
-      const s = url.searchParams.get('s'), mf = url.searchParams.get('mf');
+      let s = url.searchParams.get('s'), name;
+      const mf = url.searchParams.get('mf'), isin = url.searchParams.get('isin');
       const opt = { cf: { cacheTtl: 900, cacheEverything: true }, headers: { 'user-agent': 'Mozilla/5.0' } };
       try {
+        if (isin && /^INF[A-Z0-9]{9}$/.test(isin)) { // Scheme Code;ISIN;ISIN;Scheme Name;…;Net Asset Value;Date
+          const t = await (await fetch('https://portal.amfiindia.com/spages/NAVAll.txt', opt)).text(), i = t.indexOf(';' + isin + ';'), e = t.indexOf('\n', i);
+          const f = i < 0 ? null : t.slice(t.lastIndexOf('\n', i) + 1, e < 0 ? undefined : e).trim().split(';');
+          if (f && +f.at(-2)) return json({ code: f[0], name: f[3], price: +f.at(-2) });
+        }
+        if (isin && /^INE[A-Z0-9]{9}$/.test(isin)) {
+          const q = (await (await fetch(`https://query2.finance.yahoo.com/v1/finance/search?q=${isin}&quotesCount=5&newsCount=0`, opt)).json())?.quotes || [];
+          const hit = q.find(x => /\.NS$/.test(x.symbol)) || q.find(x => /\.BO$/.test(x.symbol));
+          if (hit) { s = hit.symbol; name = hit.longname || hit.shortname; }
+        }
         if (s && /^[\w.&^-]{1,20}$/.test(s)) {
           const d = await (await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(s)}?range=1d&interval=1d`, opt)).json();
           const meta = d?.chart?.result?.[0]?.meta;
-          if (meta?.regularMarketPrice) return json({ price: meta.regularMarketPrice, prev: meta.chartPreviousClose });
+          if (meta?.regularMarketPrice) return json({ price: meta.regularMarketPrice, prev: meta.chartPreviousClose, ...(isin ? { code: s, name } : {}) });
         }
         if (mf && /^\d{1,8}$/.test(mf)) {
           const d = await (await fetch(`https://api.mfapi.in/mf/${mf}/latest`, opt)).json();

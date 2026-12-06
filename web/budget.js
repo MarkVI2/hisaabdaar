@@ -200,7 +200,8 @@ export function sipCheck(list, s, today, anchors) {
 
 // What a holding cost you. Newer holdings store the total invested; older hand-added ones stored a per-unit cost, and a
 // per-unit cost more than 10× today's price was almost certainly the total typed into that field.
-export const costOf = (h, price) => h.invested ?? (price && h.avg > price * 10 ? h.avg : h.avg * h.qty);
+// A CAS gives demat holdings without a cost: null, so they add to value but not to profit and loss.
+export const costOf = (h, price) => h.invested ?? (h.avg == null ? null : price && h.avg > price * 10 ? h.avg : h.avg * h.qty);
 
 // Holdings from a Kite sync replace the previous Kite ones (sold = removed); holdings you added by hand are untouched.
 export function mergeKite(holdings = {}, k, now = Date.now()) {
@@ -209,6 +210,27 @@ export function mergeKite(holdings = {}, k, now = Date.now()) {
   for (const x of k.mf || []) { const id = 'kite:mf:' + x.symbol; seen.add(id); out[id] = { id, src: 'kite', type: 'mf', code: x.symbol, name: x.fund, qty: x.qty, avg: x.avg, lastPrice: x.price, updatedAt: now }; }
   for (const [id, h] of Object.entries(out)) if (h.src === 'kite' && !h.deleted && !seen.has(id)) out[id] = { ...h, deleted: true, updatedAt: now };
   return out;
+}
+
+// A CAS (see parseCas) checked against your holdings. resolved: ISIN -> { code } from /api/quote (AMFI scheme code or NSE
+// symbol), so a line matches a Kite or hand-added holding by the same code. Matched lines are reported, not added twice;
+// a Zerodha line that Kite doesn't show is reported (Sync from Kite), not added. Other lines replace the last CAS import.
+export function mergeCas(holdings = {}, cas, resolved = {}, now = Date.now()) {
+  const out = { ...holdings }, report = [], live = Object.values(holdings).filter(h => !h.deleted && h.src !== 'cas');
+  const kite = live.some(h => h.src === 'kite' && h.type === 's');
+  for (const [id, h] of Object.entries(out)) if (h.src === 'cas' && !h.deleted) out[id] = { ...h, deleted: true, updatedAt: now };
+  for (const l of cas.holdings) {
+    const code = String(resolved[l.isin]?.code || l.isin).toUpperCase();
+    const same = live.filter(h => [code, l.isin].includes(String(h.code).toUpperCase()) || h.isin === l.isin);
+    const have = same.reduce((a, h) => a + +h.qty, 0), row = { name: l.name, type: l.type, dp: l.dp, qty: l.qty, value: l.value };
+    if (same.length) { report.push({ ...row, status: same.some(h => h.src === 'kite') ? 'kite' : 'hand', have, ok: Math.abs(have - l.qty) < 0.001 }); continue; }
+    if (kite && /zerodha/i.test(l.dp || '')) { report.push({ ...row, status: 'notkite' }); continue; }
+    const id = `cas:${l.isin}:${(l.dp || 'folio').replace(/[^a-z]/gi, '').slice(0, 12).toLowerCase()}`;
+    out[id] = { id, src: 'cas', type: l.type, code, isin: l.isin, name: resolved[l.isin]?.name || l.name, qty: l.qty, lastPrice: l.price, dp: l.dp, asOf: cas.date,
+      ...(l.invested ? { invested: l.invested, avg: l.invested / l.qty } : {}), updatedAt: now };
+    report.push({ ...row, status: 'added' });
+  }
+  return { holdings: out, report };
 }
 
 // Per-record last-write-wins. Deletes are tombstones (deleted: true) so they sync too.

@@ -1,0 +1,86 @@
+// CAS import: a small PDF built here the way CDSL's is (Type0 font with a ToUnicode map, Flate streams, /Contents pointing
+// at an array object, text inside a form XObject), read by web/pdf.js, parsed and checked against holdings. Fake data only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { deflateSync } from 'node:zlib';
+import { readPdf } from '../web/pdf.js';
+import { parseCas } from '../web/parse.js';
+import { mergeCas } from '../web/budget.js';
+
+const hex = s => '<' + [...s].map(c => c.charCodeAt(0).toString(16).padStart(4, '0')).join('') + '>';
+const text = lines => 'BT /F1 9 Tf\n' + lines.map((l, i) => `1 0 0 1 40 ${800 - i * 12} Tm ${hex(l)} Tj`).join('\n') + '\nET';
+function pdf(pageLines, formLines) {
+  const stream = (dict, body) => { const z = deflateSync(Buffer.from(body, 'latin1')); return [`<<${dict}/Filter/FlateDecode/Length ${z.length}>>\nstream\n`, z, '\nendstream']; };
+  const objs = {
+    1: ['<</Type/Catalog/Pages 2 0 R>>'], 2: ['<</Type/Pages/Count 1/Kids[ 3 0 R ]>>'],
+    3: ['<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents 5 0 R/MediaBox[0 0 595 842]>>'],
+    4: ['<</Font<</F1 6 0 R >>/XObject<</X1 9 0 R >>>>'], 5: ['[ 7 0 R  10 0 R ]'],
+    6: ['<</Type/Font/Subtype/Type0/BaseFont/Fake/Encoding/Identity-H/ToUnicode 8 0 R>>'],
+    7: stream('', text(pageLines)),
+    8: stream('', '/CIDInit /ProcSet findresource begin\nbegincmap\n1 begincodespacerange <0000> <ffff> endcodespacerange\n2 beginbfrange\n<0020> <007e> <0020>\n<20b9> <20b9> <20b9>\nendbfrange\nendcmap'),
+    9: stream('/Type/XObject/Subtype/Form/BBox[0 0 595 842]/Resources<</Font<</F1 6 0 R >>>>', text(formLines)),
+    10: stream('', 'q /X1 Do Q'),
+  };
+  const parts = ['%PDF-1.7\n'];
+  for (const [n, body] of Object.entries(objs)) parts.push(`${n} 0 obj\n`, ...body, '\nendobj\n');
+  parts.push('trailer\n<</Root 1 0 R/Size 11>>\n%%EOF');
+  return new Uint8Array(Buffer.concat(parts.map(p => (typeof p === 'string' ? Buffer.from(p, 'latin1') : p))));
+}
+
+const PAGE = [
+  'CONSOLIDATED ACCOUNT STATEMENT (CAS)', 'Total Portfolio Value across investments Rs 9,550.00 as on 31-10-2026',
+  'BO ID : 1', 'DP Name : ACME SECURITIES LIMITED', 'DP ID : 11  CLIENT ID : 22',
+  'STATEMENT OF TRANSACTIONS', 'INE000A01029 SAMPLE INDUSTRIES LIMITED#EQUITY SHARES INITIAL PUBLIC OFFERING CREDIT 05-10-2026 0.000 5.000 -- 5.000 1.20',
+  'HOLDING STATEMENT AS ON 31-10-2026', 'ISIN Security Current Bal Free Bal Market Price Value',
+  'INE000A01011', 'EXAMPLE POWER LIMITED # EQUITY SHARES', '100.000', '--', '--', '--', '100.000', '25.5000', '2,550.00',
+  'BO ID : 2', 'DP Name : ZERODHA BROKING LIMITED', 'DP ID : 33',
+  'INE000A01029 SAMPLE INDUSTRIES LIMITED#NEW EQUITY SHARES WITH FACE VALUE RS.2/- 5.000 -- -- -- 5.000 400.0000 2,000.00',
+];
+const FORM = [ // the mutual-fund page, drawn through a form XObject
+  'MUTUAL FUND UNITS HELD WITH MF/RTA', 'ABC1 - Example Flexi Cap Fund (formerly Example Equity Fund) - Direct Plan',
+  'ISIN : INF000A01AB1 UCC : MFX1', 'Opening Balance 90.000', '05-10-2026 SIP 1000.00 100.00 100.00 10.000 .05 0 0', 'Closing Balance 100.000',
+  'MUTUAL FUND UNITS HELD AS ON 31-10-2026', 'ABC1 - Example Flexi Cap Fund - Direct Plan INF000A01AB1 12345 67/8 DIRECT 100.000 50.00 4,000.00 5,000.00 0 .5 0 1,000.00 25.00',
+];
+
+test('CAS PDF: every holding with its account, units, price and value; transaction rows are not holdings', async () => {
+  const cas = parseCas(await readPdf(pdf(PAGE, FORM)));
+  assert.equal(cas.date, '2026-10-31');
+  assert.equal(cas.total, 9550);
+  assert.deepEqual(cas.holdings.map(h => [h.isin, h.name, h.dp ?? 'folio', h.qty, h.price, h.value, h.invested]), [
+    ['INE000A01011', 'EXAMPLE POWER LIMITED', 'ACME SECURITIES LIMITED', 100, 25.5, 2550, undefined],
+    ['INE000A01029', 'SAMPLE INDUSTRIES LIMITED', 'ZERODHA BROKING LIMITED', 5, 400, 2000, undefined],
+    ['INF000A01AB1', 'Example Flexi Cap Fund - Direct Plan', 'folio', 100, 50, 5000, 4000],
+  ]);
+  assert.equal(cas.holdings.reduce((a, h) => a + h.value, 0), cas.total, "adds up to the statement's total");
+});
+
+test('CAS PDF: a locked PDF, or a file that is not a PDF, gives a clear message', async () => {
+  await assert.rejects(readPdf(new TextEncoder().encode('%PDF-1.7\n1 0 obj <</Filter/Standard>> endobj trailer <</Encrypt 1 0 R>>')), /locked with a password/);
+  await assert.rejects(readPdf(new TextEncoder().encode('hello')), /isn't a PDF/);
+});
+
+test('CAS merge: Kite and hand-added holdings are matched, not doubled; new lines added; a re-import replaces the last', async () => {
+  const cas = parseCas(await readPdf(pdf(PAGE, FORM)));
+  const have = {
+    'kite:SAMPLE': { id: 'kite:SAMPLE', src: 'kite', type: 's', code: 'SAMPLE.NS', qty: 5, updatedAt: 1 },
+    'h:1': { id: 'h:1', type: 'mf', code: '100001', qty: 90, invested: 3600, updatedAt: 1 },
+  };
+  const resolved = { INE000A01029: { code: 'SAMPLE.NS' }, INF000A01AB1: { code: '100001', name: 'Example Flexi Cap Fund - Direct Plan - Growth' } }; // Example Power: not found
+  const { holdings, report } = mergeCas(have, cas, resolved, 5);
+  assert.deepEqual(report.map(r => [r.name, r.status, r.ok]), [
+    ['EXAMPLE POWER LIMITED', 'added', undefined], ['SAMPLE INDUSTRIES LIMITED', 'kite', true], ['Example Flexi Cap Fund - Direct Plan', 'hand', false]]);
+  assert.equal(report[2].have, 90, 'units you entered, to compare with the 100 in the statement');
+  const added = Object.values(holdings).filter(h => h.src === 'cas');
+  assert.deepEqual(added.map(h => [h.code, h.qty, h.lastPrice, h.asOf, h.invested]), [['INE000A01011', 100, 25.5, '2026-10-31', undefined]]);
+  assert.equal(holdings['kite:SAMPLE'].qty, 5, 'Kite holding untouched');
+
+  // Kite doesn't show a Zerodha line: reported, not added (Kite is the live source for that account)
+  const r2 = mergeCas({ 'kite:OTHER': { id: 'kite:OTHER', src: 'kite', type: 's', code: 'OTHER.NS', qty: 1 } }, cas, {}, 6).report;
+  assert.equal(r2.find(r => r.isin === 'INE000A01029' || /SAMPLE/.test(r.name)).status, 'notkite');
+
+  // next month's CAS without Example Power: the old CAS line goes, nothing else changes
+  const next = { ...cas, holdings: cas.holdings.filter(h => h.isin !== 'INE000A01011') };
+  const again = mergeCas(holdings, next, resolved, 7).holdings;
+  assert.ok(Object.values(again).filter(h => h.src === 'cas').every(h => h.deleted));
+  assert.equal(Object.values(again).filter(h => !h.deleted).length, 2);
+});

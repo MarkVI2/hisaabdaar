@@ -203,6 +203,37 @@ export function parseRows(rows, acct) {
   return Object.assign(toTxns(out, acct), { holder });
 }
 
+// Consolidated Account Statement (CDSL / NSDL CAS PDF, as text from pdf.js) -> holdings as on its date.
+// A holding line is an ISIN followed, before the next ISIN, by units and price whose product is the value (an amount
+// invested may sit between them). Transaction rows never multiply out, so they are skipped. The last line per ISIN and
+// demat account wins: holdings tables come after the transactions.
+const ISIN = /\bIN[EF][A-Z0-9]{9}\b/g;
+export function parseCas(text) {
+  const s = String(text).replace(/\s+/g, ' ');
+  const date = parseDate(s.match(/\bas on\s+(\d{1,2}[-\/ ][\w]{2,3}[-\/ ]\d{4})/i)?.[1] ?? '') ?? undefined;
+  const mfStart = s.search(/mutual fund units held|mutual fund folios \(f\)/i);
+  const names = {}; // MF: "ABC1 - Example Flexi Cap Fund - Direct Plan ISIN : INF000A01AB1"
+  for (const m of s.matchAll(/(?:^|\s)[A-Z0-9]{2,8} - ([^:]{8,160}?)\s*ISIN\s*:\s*(IN[EF][A-Z0-9]{9})/g)) names[m[2]] ??= m[1];
+  const hits = [...s.matchAll(ISIN)], out = new Map();
+  hits.forEach((m, k) => {
+    const end = Math.min(hits[k + 1]?.index ?? s.length, m.index + 700), win = s.slice(m.index + 12, end);
+    const toks = win.split(' '), nums = toks.map(t => (/^[\d,]*\.?\d+$/.test(t) && /\d/.test(t) ? num(t) : null));
+    for (let i = 0; i + 2 < nums.length; i++) {
+      const [q, p] = [nums[i], nums[i + 1]];
+      if (!(q > 0 && p > 0)) continue;
+      const j = [i + 2, i + 3].find(j => nums[j] > 0 && Math.abs(q * p - nums[j]) <= Math.max(1, nums[j] * 0.002));
+      if (j == null) continue;
+      const dp = m.index < mfStart || mfStart < 0 ? s.slice(0, m.index).match(/.*DP Name\s*:\s*([^:]+?)\s+(?:DP |BO |CLIENT |Email|$)/i)?.[1]?.trim() : undefined;
+      const words = toks.slice(0, i).join(' ').split('#')[0].replace(/\b(?:equity shares|new equity|with face value)\b.*$/i, '').trim();
+      const name = (names[m[0]] ?? (/[a-z]{3}/i.test(words.replace(/\bdirect|regular\b/gi, '')) ? words : m[0])).replace(/\s*\(formerly[^)]*\)/i, '').trim();
+      out.set(`${m[0]}|${dp ?? ''}`, { isin: m[0], type: m[0][2] === 'F' ? 'mf' : 's', name, qty: q, price: p, value: nums[j], ...(j === i + 3 ? { invested: nums[i + 2] } : {}), ...(dp ? { dp } : {}) });
+      break;
+    }
+  });
+  const total = s.match(/total portfolio value[^\d]{0,40}([\d,]+\.\d{2})/i)?.[1]; // the statement's own total, to check against
+  return { date, total: total ? num(total) : undefined, holdings: [...out.values()] };
+}
+
 // Adds unless already present. Same key from another source (SMS vs statement) or same text = same transaction.
 // ponytail: two genuinely identical no-reference txns from one source on one day are kept as id#2, id#3...
 // "ICICI-1321" from a statement and "ICICI-321" from SMS are the same account: use the one you already have.
