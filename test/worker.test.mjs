@@ -140,6 +140,22 @@ test('every API answer and every page carries no-cache / no-sniff / no-framing h
   for (const want of ["script-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'", 'X-Content-Type-Options: nosniff', 'Referrer-Policy: no-referrer']) assert.ok(h.includes(want), want);
 });
 
+test('mailbox documents: only the SMS token can post one; sealed like an SMS; at most 10 wait; size and shape are checked', async () => {
+  const { call, DB, inbox } = await server();
+  const post = (body, token = inbox) => call('/api/docs', { method: 'POST', token, body: JSON.stringify(body) });
+  const pdf = Buffer.from('%PDF-1.7 fake statement').toString('base64');
+  assert.equal((await post({ pdf }, 'wrong')).status, 401);
+  assert.equal((await post({ pdf: '<script>' })).status, 400);
+  assert.equal((await post({ name: 'no pdf' })).status, 400);
+  assert.equal((await post({ pdf: 'A'.repeat(1_400_001) })).status, 413);
+  const big = Buffer.alloc(9000, 1).toString('base64'); // a real statement is well over the size that counts as a document
+  for (let i = 0; i < 10; i++) assert.equal((await post({ pdf: big, name: `s${i}.pdf`, from: 'bank', subject: 'Statement' })).status, 200);
+  assert.equal((await post({ pdf: big })).status, 429, 'the 11th waits until the app collects them');
+  const { sealed } = await DB.prepare('SELECT sealed FROM inbox ORDER BY id LIMIT 1').first();
+  assert.ok(!sealed.includes(big.slice(0, 50)) && !sealed.includes('s0.pdf') && !sealed.includes('Statement'), 'nothing readable on the server');
+  assert.equal((await call('/api/inbox', { method: 'POST', token: inbox, body: JSON.stringify({ text: 'Rs 10 debited', from: 'AX-HDFCBK' }) })).status, 200, 'SMS still arrive');
+});
+
 test('reminders: the server keeps only dates; the day before a listed bill it sends the generic "due tomorrow" notice', async () => {
   const { call, DB, auth, inbox } = await server();
   for (const text of ['Your HDFC Bank Credit Card XX1234 statement is generated. Total due: Rs.5,432.10, Min due: Rs.272.00, Due date: 05-01-2027.',

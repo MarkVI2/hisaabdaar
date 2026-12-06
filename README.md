@@ -27,7 +27,8 @@ The demo and screenshots use made-up data. The screenshots follow your GitHub th
 ## Features
 
 - **Daily allowance** from a percentage of last month's income. The remainder goes to investments.
-- **Automatic tracking** from bank SMS (iPhone Shortcut), bank alert emails (a Google Apps Script), statements, or entries you add.
+- **Automatic tracking** from bank SMS (iPhone Shortcut), statements, or entries you add.
+- **Your mailbox, watched:** a Google Apps Script in your own Gmail sends mail from banks, card issuers, CDSL, NSDL, CAMS and KFintech to the app. Alerts are read like SMS. Statement PDFs are opened with the passwords you save (RC4 or AES), and a CAS is checked against your holdings by itself.
 - **Auto-tagging** of Indian merchants. The app remembers your payees and asks about payments to friends.
 - **Notes and #tags** on any payment. A tag adds up a trip or a project.
 - **Coming up:** payments that repeat every month, credit card bills from statement SMS, and deposits about to mature. Each shows as paid, due or overdue, and your accounts show what is left after the payments due before your next income.

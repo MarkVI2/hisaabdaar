@@ -302,5 +302,5 @@ export function mergeCas(holdings = {}, cas, resolved = {}, now = Date.now()) {
 export function merge(a, b) {
   const lww = (x, y) => (!x || (y && (y.updatedAt || 0) > (x.updatedAt || 0)) ? y : x);
   const map = k => { const o = { ...a[k] }; for (const [id, v] of Object.entries(b[k] || {})) o[id] = lww(o[id], v); return o; };
-  return { ...a, txns: map('txns'), holdings: map('holdings'), items: map('items'), bills: map('bills'), unparsed: map('unparsed'), learned: map('learned'), anchors: map('anchors'), settings: lww(a.settings, b.settings), inbox: lww(a.inbox, b.inbox) };
+  return { ...a, txns: map('txns'), holdings: map('holdings'), items: map('items'), bills: map('bills'), docs: map('docs'), unparsed: map('unparsed'), learned: map('learned'), anchors: map('anchors'), settings: lww(a.settings, b.settings), inbox: lww(a.inbox, b.inbox) };
 }

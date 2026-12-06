@@ -212,10 +212,12 @@ async function syncNow() {
     };
     await pull();
     recheckUnparsed();
-    const inbox = await (await api('/inbox')).json(), known = [...new Set(Object.values(S.doc.txns).map(x => x.acct))];
+    const inbox = await (await api('/inbox')).json(), known = [...new Set(Object.values(S.doc.txns).map(x => x.acct))], docs = [];
     for (const m of inbox) {
       try {
-        const msg = await C.open(S.doc.inbox.priv, m.sealed), bill = parseCardBill(msg.text, msg.from, msg.at);
+        const msg = await C.open(S.doc.inbox.priv, m.sealed);
+        if (msg.doc) { docs.push(msg); continue; }
+        const bill = parseCardBill(msg.text, msg.from, msg.at);
         const t = !bill && ownAccount(parseSms(msg.text, msg.from, msg.at), known);
         if (bill) (S.doc.bills ??= {})[bill.acct] = { ...bill, updatedAt: Date.now() };
         else if (t) { if (addTxn(S.doc.txns, t)) fresh.push(t.id); } // understood (a duplicate of one already here is simply skipped)
@@ -223,6 +225,7 @@ async function syncNow() {
         S.dirty = true; view = null;
       } catch (e) { console.warn('inbox item', m.id, e); }
     }
+    for (const msg of docs) await takeDoc(msg).catch(e => console.warn('document', e));
     if (await kv.get('kiteWaiting')) { // a Kite sync was started: collect its sealed holdings
       const { sealed } = await (await api('/kite/result')).json();
       if (sealed) {
@@ -258,6 +261,7 @@ async function syncNow() {
     if (S.ver !== before) safeRender();
     const want = S.wantSort || fresh.some(id => toSort(list()).some(t => t.id === id));
     if (want && !S.sheet && document.visibilityState === 'visible') { S.wantSort = false; openSort(fresh); }
+    if (S.docNotice && document.visibilityState === 'visible') { notice(...S.docNotice); S.docNotice = null; }
   }
 }
 
@@ -577,11 +581,47 @@ const itemForm = (i = {}) => `<form data-form="item">${i.id ? `<input type="hidd
   <p class="mute hint">Update the value now and then (PPF and EPF passbooks, gold price). A loan's value is what you still owe.</p>
   <button class="btn" style="width:100%">${i.id ? 'Save' : 'Add'}</button></form>`;
 
+// Your statement passwords (Settings), each also in capitals and small letters; own = just the ones you typed.
+const pdfPasswords = (own = false) => { const p = String(S.doc?.settings?.pdfPasswords || '').split('\n').map(x => x.trim()).filter(Boolean); return own ? p : [...new Set(p.flatMap(x => [x, x.toUpperCase(), x.toLowerCase()]))]; };
+// A CAS checked against your holdings: each ISIN's AMFI code / NSE symbol first, so Kite and hand-added ones match.
+async function importCas(cas) {
+  const quote = i => api('/quote?isin=' + i).then(r => r.json()).catch(() => null); // offline: matched by ISIN only
+  const resolved = Object.fromEntries(await Promise.all([...new Set(cas.holdings.map(l => l.isin))].map(async i => [i, await quote(i)])));
+  return mergeCas(S.doc.holdings, cas, resolved, Date.now());
+}
+// A PDF from your mailbox, opened with your statement passwords. A CAS is checked against your holdings straight away.
+// One that none opens waits on this device, encrypted with your vault key, until you add its password.
+async function takeDoc(msg) {
+  const { doc } = msg, id = `${msg.at}-${doc.name}`.slice(0, 160);
+  const done = entry => { (S.doc.docs ??= {})[id] = { name: doc.name, from: msg.from, subject: doc.subject, at: msg.at, ...entry, updatedAt: Date.now() }; S.dirty = true; view = null; };
+  let text;
+  try { text = await (await import('./pdf.js')).readPdf(C.unb64(doc.pdf), pdfPasswords()); }
+  catch (e) {
+    if (!/password/.test(e.message)) return done({ status: 'unread', why: e.message });
+    await kv.set('lockedDocs', [...((await kv.get('lockedDocs')) || []), await C.encrypt(S.encKey, msg)].slice(-10));
+    return done({ status: 'locked' });
+  }
+  const cas = parseCas(text);
+  if (!cas.holdings.length) return done({ status: 'unread', why: 'not a CAS: listed only' });
+  const { holdings, report } = await importCas(cas);
+  S.doc.holdings = holdings; S.prices = {};
+  done({ status: 'cas', cas: { date: cas.date, total: cas.total, holdings: cas.holdings.map(h => ({ value: h.value })) }, report });
+  S.docNotice = [true, 'CAS from your mailbox', `${report.length} holdings checked. See them in Settings → Mailbox → Documents.`];
+}
+// New statement passwords: try the documents that were waiting for one.
+async function retryLocked() {
+  const waiting = (await kv.get('lockedDocs')) || [];
+  if (!waiting.length) return;
+  await kv.set('lockedDocs', []);
+  for (const blob of waiting) await takeDoc(await C.decrypt(S.encKey, blob)).catch(e => console.warn('document', e));
+  await saveLocal(); render(); sync();
+}
+
 // After a CAS import: every line of the statement, and whether the app has it.
 function casReport(cas, report) {
   const sum = cas.holdings.reduce((a, l) => a + l.value, 0), ok = cas.total == null || Math.abs(sum - cas.total) < 1;
-  const say = r => ({ added: 'Added', kite: r.ok ? 'In Kite sync, same units' : `Kite shows ${+r.have.toFixed(3)} units`,
-    hand: r.ok ? 'Added by hand, same units' : `You entered ${+r.have.toFixed(3)} units`, notkite: 'Not in your Kite holdings: tap Sync from Kite' }[r.status]);
+  const say = r => ({ added: 'Added', kite: r.ok ? 'In Kite sync, same units' : `Kite shows ${+(r.have ?? 0).toFixed(3)} units`,
+    hand: r.ok ? 'Added by hand, same units' : `You entered ${+(r.have ?? 0).toFixed(3)} units`, notkite: 'Not in your Kite holdings: tap Sync from Kite' }[r.status]);
   const good = r => r.status === 'added' || r.ok;
   return `<p class="q" style="margin-top:0">CAS${cas.date ? ` as on ${day(cas.date, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</p>
     <p class="mute">${cas.holdings.length} holding${cas.holdings.length > 1 ? 's' : ''} worth ${inr2(sum)}${cas.total == null ? '' : ok ? ", the statement's own total" : `, but the statement's total is ${inr2(cas.total)}: some lines weren't read`}.</p>
@@ -710,6 +750,7 @@ const views = {
 
   settings() {
     const s = S.doc.settings, L = list(), un = Object.entries(S.doc.unparsed || {}).filter(([, u]) => !u.deleted);
+    const docs = Object.entries(S.doc.docs || {}).filter(([, d]) => !d.deleted).sort(([, a], [, b]) => b.at - a.at);
     const r = summary(L, s, shownDay), sip = sipCheck(L, s, shownDay, S.doc.anchors);
     const banks = bankChoices(L, s);
     const learned = Object.entries(S.doc.learned || {}).filter(([, v]) => !v.deleted).sort(([a], [b]) => a.localeCompare(b));
@@ -752,12 +793,20 @@ const views = {
         <li>Request Body JSON: <code>text</code> = Shortcut Input → Content, <code>from</code> = Sender.</li>
         <li>Repeat with <code>credited</code>, and with <code>due</code> for credit card bills. Turn off "Notify When Run".</li></ol>
         <p class="mute hint">Think someone else has your token? <button class="link" data-act="newtoken">Replace it</button>. The old one stops working at once; paste the new one into both automations.</p>`)
-      + row('clip', 'Bank emails (Gmail)', 'Setup', `<ol class="steps"><li>Gmail on a computer → search your bank's alert sender (e.g. <code>from:alerts@hdfcbank.net</code>) → Create filter → Apply the label <code>Hisaabdaar</code>.</li>
-        <li><b>script.google.com</b> → New project → replace the code with this script: <button class="link" data-act="gmailscript">Copy script</button></li>
-        <li>Save, pick <code>setup</code> next to Run, and allow access once. It then checks the label every 5 minutes.</li></ol>
-        <p class="mute hint">For cards and banks that email alerts instead of texting. The script, in your own Google account, holds your SMS token: it can only add messages. Replacing the token above means pasting the script again.</p>`)
       + (un.length ? row('alert', 'Unrecognised messages', `${un.length}`, un.map(([k, u]) => `<div class="row"><div class="grow" style="white-space:normal"><div class="mute">${esc(u.from)}</div>
         <div class="raw">${esc(u.text)}</div></div><button class="link" data-dun="${esc(k)}">Dismiss</button></div>`).join('') + '<p class="mute hint">Send these to me to teach the app the format.</p>', true) : ''))
+    + group('Mailbox', row('clip', 'Gmail', 'Setup', `<ol class="steps"><li>On a computer, open <b>script.google.com</b> → New project → replace the code with this script: <button class="link" data-act="gmailscript">Copy script</button></li>
+        <li>Save, pick <code>setup</code> next to Run, and allow access once.</li></ol>
+        <p class="mute hint">Every 5 minutes it looks for mail from banks, card issuers, CDSL, NSDL, CAMS and KFintech (and anything you label <code>Hisaabdaar</code>):
+        statements and CAS PDFs come here, alerts are read like SMS. The first run looks back 30 days. The script runs in your own Google account
+        and holds your SMS token, which can only add messages. Replacing the token means pasting the script again.</p>`)
+      + row('lock', 'Statement passwords', `${pdfPasswords(true).length || 'None'}`, `<form data-form="settings"><label>One per line
+        <textarea name="pdfPasswords" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="ABCDE1234F">${esc(s.pdfPasswords || '')}</textarea></label>
+        <p class="mute hint">Emailed statements are locked. A CAS: your PAN in capitals. Bank and card statements: the email says which (often part of your name and your date of birth). Kept encrypted like the rest.</p>${save}</form>`)
+      + row('file', 'Documents', `${docs.length}`, docs.length ? `<div class="plist">${docs.slice(0, 30).map(([k, d]) => `<div class="row"><div class="grow" style="white-space:normal"><div>${esc(d.name)}</div>
+        <div class="mute">${esc(String(d.from).replace(/<.*$/, '').trim())} · ${day(localDate(d.at), { day: 'numeric', month: 'short' })} · ${d.status === 'cas' ? `CAS, ${d.report.length} holdings checked · <a href="#" data-docr="${esc(k)}">see</a>`
+          : d.status === 'locked' ? '<span style="color:var(--warn)">locked: add its password above</span>' : esc(d.why || 'not read')}</div></div></div>`).join('')}</div>
+        <p class="mute hint">CAS statements are read and checked against your holdings. Other statements are listed; reading them comes later.</p>` : '<p class="mute">Nothing yet. Set up Gmail above.</p>', docs.some(([, d]) => d.status === 'locked')))
     + group('Data & security', row('swap', 'Sync', S.lastSync ? `Synced ${S.lastSync}` : 'Not yet', `<button class="btn" data-act="sync" style="width:100%">Sync now</button>`)
       + row('file', 'Encrypted backup', 'Download', `<p class="mute">A file only your passphrase can open. Keep it somewhere safe.</p><button class="btn" data-act="backup" style="width:100%">Download backup</button>`)
       + row('list', 'Export transactions', 'CSV', `<p class="mute">Every transaction as a spreadsheet file, for your own records. The file is not encrypted: keep it private.</p><button class="btn" data-act="csv" style="width:100%">Download CSV</button>`)
@@ -823,7 +872,7 @@ document.addEventListener('click', async e => {
   if (who) return setWho(sheetId(), who.dataset.who);
   const add = e.target.closest('[data-add]');
   if (add) { S.sheet.form = add.dataset.add || null; return renderSheet(); }
-  const el = e.target.closest('[data-tab],[data-act],[data-del],[data-delh],[data-dun],[data-open],[data-filter],[data-forget],[data-day],[data-income],[data-pass],[data-edith],[data-tagq],[data-editi],[data-deli],[data-notrec]');
+  const el = e.target.closest('[data-tab],[data-act],[data-del],[data-delh],[data-dun],[data-open],[data-filter],[data-forget],[data-day],[data-income],[data-pass],[data-edith],[data-tagq],[data-editi],[data-deli],[data-notrec],[data-docr]');
   if (e.target.closest('.sheet') && !el?.closest('.sheet')) return; // inside the sheet: only its own buttons act, never the backdrop's close
   if (!el) return;
   e.preventDefault();
@@ -855,6 +904,7 @@ document.addEventListener('click', async e => {
       <button class="btn" style="width:100%">Save</button></form>` };
     renderSheet();
   }
+  else if (d.docr) { const x = S.doc.docs[d.docr]; S.sheet = { mode: 'html', html: casReport(x.cas, x.report) }; renderSheet(); }
   else if (d.editi) { S.sheet = { mode: 'html', html: `<p class="q" style="margin-top:0">Edit ${esc(S.doc.items[d.editi].name || S.doc.items[d.editi].kind)}</p>${itemForm(S.doc.items[d.editi])}` }; renderSheet(); }
   else if (d.deli) change(doc => Object.assign(doc.items[d.deli], { deleted: true, updatedAt: now }));
   else if (d.notrec) { saveSettings({ notRecurring: [...(S.doc.settings.notRecurring || []), d.notrec] }); status("Got it: that's not a bill"); }
@@ -968,12 +1018,10 @@ document.addEventListener('submit', async e => {
     }
     if (form.dataset.form === 'cas') {
       status('Reading…');
-      const cas = parseCas(await (await import('./pdf.js')).readPdf(new Uint8Array(await v.file.arrayBuffer())));
+      const cas = parseCas(await (await import('./pdf.js')).readPdf(new Uint8Array(await v.file.arrayBuffer()), pdfPasswords()));
       if (!cas.holdings.length) throw new Error('No holdings found. Is this a CDSL or NSDL CAS?');
       status('Matching…');
-      const quote = i => api('/quote?isin=' + i).then(r => r.json()).catch(() => null); // offline: matched by ISIN only
-      const resolved = Object.fromEntries(await Promise.all([...new Set(cas.holdings.map(l => l.isin))].map(async i => [i, await quote(i)])));
-      const { holdings, report } = mergeCas(S.doc.holdings, cas, resolved, now);
+      const { holdings, report } = await importCas(cas);
       change(doc => (doc.holdings = holdings));
       S.prices = {}; loadPrices();
       S.sheet = { mode: 'html', html: casReport(cas, report) };
@@ -1027,6 +1075,7 @@ function saveSettings(v, extra = {}) {
   for (const k of ['incomeName', 'sideIncomeName']) s[k] = (s[k] || '').trim() || DEFAULTS[k];
   change(doc => (doc.settings = s));
   status('Saved');
+  if ('pdfPasswords' in v) retryLocked().catch(e => status(e.message));
 }
 
 // ---- unlock / first-run ----
@@ -1100,26 +1149,40 @@ async function finish() {
   render();
 }
 
-// Bank alert emails: a Google Apps Script in your own Google account posts mail you labelled "Hisaabdaar" to the same
-// inbox as the SMS (your server can't receive mail without a paid domain). It runs every 5 minutes.
-// ponytail: only the first 600 characters are sent: alerts say it up front, and footers ("never share your OTP") read as noise.
-const gmailScript = () => `// Hisaabdaar: sends bank alert emails labelled "Hisaabdaar" to your app. Run setup once.
-const URL = '${location.origin}/api/inbox', TOKEN = '${S.doc.inbox.token}';
-function setup() { ScriptApp.newTrigger('forward').timeBased().everyMinutes(5).create(); forward(); }
-function forward() {
-  const label = GmailApp.getUserLabelByName('Hisaabdaar'), props = PropertiesService.getScriptProperties();
-  const since = +(props.getProperty('since') || Date.now() - 864e5);
-  let last = since;
-  for (const thread of label ? label.getThreads(0, 50) : []) for (const m of thread.getMessages()) {
-    const at = m.getDate().getTime();
-    if (at <= since) continue;
-    const text = m.getPlainBody().replace(/\\s+/g, ' ').trim().slice(0, 600);
-    const r = UrlFetchApp.fetch(URL, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      headers: { Authorization: 'Bearer ' + TOKEN }, payload: JSON.stringify({ text, from: m.getFrom() }) });
-    if (r.getResponseCode() !== 200) throw new Error('Hisaabdaar said ' + r.getResponseCode() + ': ' + r.getContentText());
-    last = Math.max(last, at);
+// Your mailbox: a Google Apps Script in your own Google account (your server can't receive mail without a paid domain)
+// looks every 5 minutes for mail from banks, card issuers and depositories, and anything you label "Hisaabdaar". PDFs
+// (statements, CAS) go to /api/docs; alerts without one go to the SMS inbox. The first run looks back 30 days.
+// ponytail: only an alert's first 600 characters are sent: alerts say it up front, and footers ("never share your OTP") read as noise.
+const gmailScript = () => `// Hisaabdaar: sends bank, card and investment mail from this Gmail to your app. Run setup once.
+const URL = '${location.origin}/api', TOKEN = '${S.doc.inbox.token}';
+// Who sends you money mail. Add your bank's or card's domain if it's missing; or give any mail the label Hisaabdaar.
+const SENDERS = ['hdfcbank.net', 'hdfcbank.com', 'icicibank.com', 'sc.com', 'sbi.co.in', 'sbicard.com', 'axisbank.com', 'kotak.com',
+  'idfcfirstbank.com', 'yesbank.in', 'indusind.com', 'bankofbaroda.co.in', 'pnb.co.in', 'unionbankofindia.bank', 'aubank.in', 'federalbank.co.in',
+  'getonecard.app', 'americanexpress.com', 'cdslstatement.com', 'cdslindia.com', 'nsdl.co.in', 'nsdl.com', 'camsonline.com', 'kfintech.com', 'mfcentral.com'];
+function setup() { ScriptApp.newTrigger('check').timeBased().everyMinutes(5).create(); check(); }
+function check() {
+  const props = PropertiesService.getScriptProperties(), done = JSON.parse(props.getProperty('done') || '[]');
+  const days = props.getProperty('caughtUp') ? 3 : 30, after = Date.now() - days * 864e5;
+  for (const thread of GmailApp.search('newer_than:' + days + 'd (from:(' + SENDERS.join(' OR ') + ') OR label:Hisaabdaar)', 0, 100)) {
+    for (const m of thread.getMessages()) {
+      if (done.includes(m.getId()) || m.getDate().getTime() < after) continue;
+      const pdfs = m.getAttachments().filter(a => /pdf/i.test(a.getContentType()) || /\\.pdf$/i.test(a.getName()));
+      for (const a of pdfs) if (a.getSize() < 1e6 && !send('/docs', { name: a.getName(), from: m.getFrom(), subject: m.getSubject(), pdf: Utilities.base64Encode(a.getBytes()) })) return;
+      const text = m.getPlainBody().replace(/\\s+/g, ' ').trim().slice(0, 600);
+      if (!pdfs.length && /debited|credited|spent|withdrawn|\\bdue\\b/i.test(text) && !send('/inbox', { text, from: m.getFrom() })) return;
+      done.push(m.getId());
+      props.setProperty('done', JSON.stringify(done.slice(-400)));
+    }
   }
-  props.setProperty('since', String(last));
+  props.setProperty('caughtUp', '1');
+}
+// false: the app has 10 documents waiting to be collected; open it, and the next run carries on.
+function send(path, body) {
+  const r = UrlFetchApp.fetch(URL + path, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + TOKEN }, payload: JSON.stringify(body) }), code = r.getResponseCode();
+  if (code === 429) return false;
+  if (code !== 200 && code !== 400 && code !== 413) throw new Error('Hisaabdaar said ' + code + ': ' + r.getContentText());
+  return true;
 }
 `;
 const download = (name, text, type) => Object.assign(document.createElement('a'), { download: name, href: URL.createObjectURL(new Blob([text], { type })) }).click();
@@ -1249,4 +1312,4 @@ setInterval(() => { checkDay(); if (document.visibilityState === 'visible') sync
 boot().catch(e => status(e.message));
 
 // For test/ui.test.mjs: drives the real handlers without a browser.
-export const __test = { S, views, list, renderSheet, casReport, recheckUnparsed, notice, renderAll: () => render(), reset: () => (view = null) };
+export const __test = { S, views, list, renderSheet, casReport, takeDoc, retryLocked, recheckUnparsed, notice, renderAll: () => render(), reset: () => (view = null) };

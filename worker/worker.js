@@ -177,6 +177,20 @@ export default {
       return json({ ok: true });
     }
 
+    // Statements and CAS PDFs from your mailbox (the Apps Script in Settings → Mailbox), with the same write-only token.
+    // Sealed into the inbox like an SMS; at most 10 wait at a time, each under 1 MB.
+    if (p === '/api/docs' && m === 'POST') {
+      if (+req.headers.get('content-length') > 1_450_000) return bad(413, 'too big');
+      if (!row || hash !== row.inbox_hash) return bad(401, 'unauthorised');
+      const b = await req.json().catch(() => null);
+      if (b?.pdf?.length > 1_400_000) return bad(413, 'too big'); // no content-length when sent in chunks
+      if (typeof b?.pdf !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(b.pdf)) return bad(400, 'send { pdf: base64, name, from, subject }');
+      if ((await db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE length(sealed) > 8000').first()).n >= 10) return bad(429, 'documents waiting: open the app to collect them');
+      const doc = { name: String(b.name ?? 'document.pdf').slice(0, 120), subject: String(b.subject ?? '').slice(0, 200), pdf: b.pdf };
+      await db.prepare('INSERT INTO inbox (sealed, created) VALUES (?, ?)').bind(await seal(JSON.parse(row.pubkey), { text: '', from: String(b.from ?? '').slice(0, 200), at: Date.now(), doc }), Date.now()).run();
+      return json({ ok: true });
+    }
+
     // Zerodha sends the browser back here after you log in (no app token on a redirect; the one-time state proves it's yours)
     if (p === '/api/kite/callback') return kiteCallback(env, ctx, db, row, url.searchParams, url.origin);
 

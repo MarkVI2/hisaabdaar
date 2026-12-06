@@ -2,6 +2,7 @@
 // Each test = one thing a person does in the app. Fake data only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 // ---- fake page -------------------------------------------------------------------------------------------------
 const el = () => ({ innerHTML: '', textContent: '', hidden: true, style: { setProperty() {}, cssText: '' }, dataset: {}, firstChild: { style: {}, blur() {} },
@@ -207,27 +208,61 @@ test('coming up: a payment seen two months running is listed; "not a bill" stops
   assert.ok(!text(views.today()).includes('Coming up'));
 });
 
-test('bank emails: the copied Apps Script posts new labelled mail to the inbox once, with your URL and token', async () => {
+test('mailbox: the copied Apps Script sends finance mail once: PDFs as documents, alerts as messages, nothing else', async () => {
   await fresh();
   await tap({ act: 'gmailscript' });
-  assert.ok(clip.includes("const URL = 'https://finance.test/api/inbox', TOKEN = 'tok'"));
-  const posts = [], props = {}, mail = (at, body) => ({ getDate: () => new Date(at), getPlainBody: () => body, getFrom: () => 'HDFC Bank <alerts@hdfcbank.net>' });
-  const thread = { getMessages: () => [mail(Date.now() - 3 * 864e5, 'old'), mail(Date.now() - 60e3, 'Dear Customer,\n\n Rs.500.00 has been debited ' + 'x'.repeat(900))] };
+  assert.ok(clip.includes("const URL = 'https://finance.test/api', TOKEN = 'tok'"));
+  const posts = [], props = {}, queries = [];
+  let code = 200;
+  const pdf = { getContentType: () => 'application/pdf', getName: () => 'CAS.pdf', getSize: () => 2000, getBytes: () => [37, 80, 68, 70] };
+  const mail = (id, ago, body, atts = []) => ({ getId: () => id, getDate: () => new Date(Date.now() - ago), getPlainBody: () => body,
+    getFrom: () => 'Bank <alerts@hdfcbank.net>', getSubject: () => 'Subject ' + id, getAttachments: () => atts });
+  const box = [mail('a', 60e3, 'Dear Customer,\n\n Rs.500.00 has been debited ' + 'x'.repeat(900)), mail('b', 120e3, 'Your CAS is attached', [pdf]),
+    mail('c', 3e5, 'Get a pre-approved loan today!'), mail('old', 40 * 864e5, 'Rs 1 debited')];
   const fakes = {
-    GmailApp: { getUserLabelByName: n => (n === 'Hisaabdaar' ? { getThreads: () => [thread] } : null) },
+    GmailApp: { search: q => (queries.push(q), [{ getMessages: () => box }]) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k], setProperty: (k, v) => (props[k] = v) }) },
-    UrlFetchApp: { fetch: (url, o) => (posts.push([url, o.headers.Authorization, JSON.parse(o.payload)]), { getResponseCode: () => 200 }) },
+    UrlFetchApp: { fetch: (url, o) => { if (code === 200) posts.push([url, o.headers.Authorization, JSON.parse(o.payload)]); return { getResponseCode: () => code, getContentText: () => '' }; } },
+    Utilities: { base64Encode: b => Buffer.from(b).toString('base64') },
     ScriptApp: { newTrigger: () => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => (props.every = n) }) }) }) },
   };
   const run = fn => new Function(...Object.keys(fakes), clip + `\n${fn}();`)(...Object.values(fakes));
   run('setup');
   assert.equal(props.every, 5);
-  assert.equal(posts.length, 1, 'only mail from the last day on the first run');
-  const [url, auth, body] = posts[0];
-  assert.deepEqual([url, auth, body.from], ['https://finance.test/api/inbox', 'Bearer tok', 'HDFC Bank <alerts@hdfcbank.net>']);
-  assert.ok(body.text.startsWith('Dear Customer, Rs.500.00 has been debited') && body.text.length === 600);
-  run('forward');
-  assert.equal(posts.length, 1, 'nothing sent twice');
+  assert.match(queries[0], /^newer_than:30d \(from:\(hdfcbank\.net OR .*cdslstatement\.com.* OR kfintech\.com.*\) OR label:Hisaabdaar\)$/, 'first run: the last 30 days');
+  assert.deepEqual(posts.map(([u, a]) => [u, a]), [['https://finance.test/api/inbox', 'Bearer tok'], ['https://finance.test/api/docs', 'Bearer tok']], 'an alert and a PDF; no marketing, nothing too old');
+  assert.ok(posts[0][2].text.startsWith('Dear Customer, Rs.500.00 has been debited') && posts[0][2].text.length === 600);
+  assert.deepEqual(posts[1][2], { name: 'CAS.pdf', from: 'Bank <alerts@hdfcbank.net>', subject: 'Subject b', pdf: 'JVBERg==' });
+  run('check');
+  assert.equal(posts.length, 2, 'nothing sent twice');
+  assert.match(queries[1], /^newer_than:3d /);
+  box.push(mail('d', 1e3, 'Statement attached', [pdf]));
+  code = 429; run('check'); // 10 documents already waiting: stop, and carry on next time
+  code = 200; run('check');
+  assert.deepEqual(posts.slice(2).map(p => p[2].subject), ['Subject d']);
+  code = 401;
+  box.push(mail('e', 1e3, 'Rs 99 debited'));
+  assert.throws(() => run('check'), /Hisaabdaar said 401/, 'a replaced token shows as a failed run in Apps Script');
+});
+
+test('mailbox documents: a locked CAS waits encrypted on this device until its password is added, then is checked against holdings', async () => {
+  await fresh();
+  const pdf = readFileSync(new URL('fixtures/cas-aes-256.pdf', import.meta.url)).toString('base64');
+  await app.takeDoc({ text: '', from: 'CDSL <ecas@cdslstatement.com>', at: Date.now(), doc: { name: 'CAS_Oct.pdf', subject: 'Your CAS', pdf } });
+  const [id, d] = Object.entries(S.doc.docs)[0];
+  assert.equal(d.status, 'locked');
+  assert.ok(text(views.settings()).includes('CAS_Oct.pdf CDSL') && has(views.settings(), 'locked: add its password'));
+  assert.ok(!JSON.stringify(idb.get('lockedDocs')).includes(pdf.slice(0, 40)), 'kept encrypted on the device');
+  await submit('settings', { pdfPasswords: 'examp1234x' }); // typed in small letters: tried in capitals too
+  for (let i = 0; i < 50 && S.doc.docs[id].status === 'locked'; i++) await settle();
+  assert.equal(S.doc.docs[id].status, 'cas');
+  assert.deepEqual(idb.get('lockedDocs'), []);
+  assert.deepEqual(Object.values(S.doc.holdings).filter(h => h.src === 'cas').map(h => h.qty).sort(), [100, 100, 5]);
+  assert.ok(has(views.settings(), `data-docr="${id}"`));
+  await tap({ docr: id });
+  assert.match(text(sheet()), /CAS as on 31 Oct 2026 3 holdings worth ₹9,550\.00\/-, the statement's own total/);
+  await app.takeDoc({ text: '', from: 'x', at: 1, doc: { name: 'note.pdf', pdf: Buffer.from('not a pdf').toString('base64') } });
+  assert.equal(Object.values(S.doc.docs).find(x => x.name === 'note.pdf').status, 'unread');
 });
 
 test('amounts show to two decimals: ₹1,234.50/- (rows, details, account balances)', async () => {
