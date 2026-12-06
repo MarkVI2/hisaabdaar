@@ -121,6 +121,23 @@ export function parseSms(text, from = '', at = Date.now()) {
   return { ...t, id: idOf(t) };
 }
 
+// Credit card statement / bill reminder SMS -> the card's bill: { acct, total, min, due }. Banks word these many ways:
+// "Total Amount Due Rs 5,432.10, Min Amt Due Rs 272 … Due Date 05-01-2027", "Total of Rs 12,345 or minimum of Rs 620 is due
+// by 15-Jan-27", "Payable by 09/01/2027", "your card bill of Rs 5,000 is due on 05-Jan-27".
+const MONEY = '\\D{0,15}?(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d+)?)';
+export function parseCardBill(text, from = '', at = Date.now()) {
+  if (PHONE.test(String(from ?? '').trim())) return null;
+  const s = String(text).normalize('NFKC').replace(/\s+/g, ' ');
+  if (!/\bdue\b|payable by/i.test(s) || /\botp\b|\bemi\b|\bloan\b/i.test(s)) return null;
+  const card = s.match(CARD)?.[1], bank = bankOf(s, from);
+  if (!card || !bank || /\bdebit card\b/i.test(s)) return null;
+  const amt = re => (m => m && num(m[1]))(s.match(new RegExp(re + MONEY, 'i')));
+  const min = amt('\\bmin(?:imum)?\\.?(?: amount| amt\\.?)?(?: due| of)');
+  const total = amt('\\b(?:total (?:amount |amt\\.? )?(?:due|outstanding)|total of|(?:card )?bill of|outstanding of)') ?? [...s.matchAll(new RegExp(AMT, 'gi'))].map(m => num(m[1])).find(n => n !== min);
+  const due = parseDate(s.match(/(?:due (?:date|by|on)|payable by|pay by)\W{0,3}(.{6,24})/i)?.[1] ?? '');
+  return total && due ? { acct: `${bank}-CARD${card}`, total, min, due, at } : null;
+}
+
 export function parseCsv(text) {
   const rows = [];
   let row = [], f = '', q = false;

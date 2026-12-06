@@ -171,6 +171,42 @@ test('export: every transaction as CSV; a payee that looks like a formula is kep
   assert.equal(csv.split('\r\n').length, 3);
 });
 
+test('net worth: an FD and a loan added on Invest count; an unpaid card bill (pasted SMS) is subtracted and shows on Today', async () => {
+  await fresh([tx('a', today, 100, 'dr', 'Chai', { bal: 10000 })]);
+  S.tab = 'invest';
+  assert.ok(has(views.invest(), 'data-form="item"'));
+  const soon = new Date(Date.now() + 10 * 864e5).toISOString().slice(0, 10);
+  await submit('item', { kind: 'FD', name: 'SBI FD', value: '50000', maturity: soon });
+  await submit('item', { kind: 'Loan', name: 'Laptop loan', value: '20000', maturity: '' });
+  assert.match(text(views.invest()), /Net worth ₹40,000/);
+  const fd = Object.values(S.doc.items).find(i => i.kind === 'FD');
+  await tap({ editi: fd.id });
+  assert.ok(has(sheet(), `name="id" value="${fd.id}"`) && has(sheet(), 'value="50000"'), 'edit opens with its values');
+  await submit('item', { id: fd.id, kind: 'FD', name: 'SBI FD', value: '51000', maturity: soon });
+  assert.equal(S.sheet, null);
+  await submit('item', { kind: 'Gold', name: 'x', value: '-5', maturity: '' });
+  assert.match(nodes['#status'].textContent, /Enter its value/);
+
+  await tap({ act: 'add' }); await tap({ add: 'sms' }, true);
+  await submit('sms', { text: `HDFC Bank Credit Card XX1234 statement: Total due Rs.5,000.00, Min due Rs.250.00, Due date ${soon.split('-').reverse().join('-')}.` });
+  assert.match(nodes['#status'].textContent, /Card bill: ₹5,000\.00\/- due/);
+  assert.equal(list().length, 1, 'a bill is not a payment');
+  assert.match(text(views.invest()), /Net worth ₹36,000.*Card bills −₹5,000/);
+  const t = text(views.today());
+  assert.ok(t.includes('Coming up') && t.includes('HDFC card ••1234') && t.includes('minimum ₹250') && t.includes('SBI FD matures'), t);
+  assert.ok(/₹5,000 left after 1 payment due by/.test(t), 'what the bank account has left after the card bill');
+  await tap({ deli: Object.values(S.doc.items).find(i => i.kind === 'Loan').id });
+  assert.match(text(views.invest()), /Net worth ₹56,000/);
+});
+
+test('coming up: a payment seen two months running is listed; "not a bill" stops it', async () => {
+  const m = k => new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - k, 2)).toISOString().slice(0, 10);
+  await fresh([tx('n1', m(2), 649, 'dr', 'NETFLIX'), tx('n2', m(1), 649, 'dr', 'NETFLIX')]);
+  assert.ok(has(views.today(), 'data-notrec="netflix"'));
+  await tap({ notrec: 'netflix' });
+  assert.ok(!text(views.today()).includes('Coming up'));
+});
+
 test('amounts show to two decimals: ₹1,234.50/- (rows, details, account balances)', async () => {
   await fresh([tx('a', today, 1234.5, 'dr', 'Go Grab', { bal: 19367.38 })]);
   assert.ok(text(views.txns()).includes('₹1,234.50/-'));

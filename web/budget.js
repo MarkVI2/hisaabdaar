@@ -189,12 +189,15 @@ export function balances(list, anchors = {}) {
   return out;
 }
 
+const monthAfter = m => addDays(m + '-28', 7).slice(0, 7);
+// Day dom of month m ("2026-02", 31 -> "2026-02-28")
+export const dateIn = (m, dom) => { const [y, mo] = m.split('-').map(Number); return `${m}-${String(Math.min(dom, new Date(y, mo, 0).getDate())).padStart(2, '0')}`; };
+
 // Will the SIP bank cover the next SIP? due = next SIP date, remind = the day before.
 export function sipCheck(list, s, today, anchors) {
   if (!s.sipAmount || !s.sipDay || !s.sipBank) return null;
-  const dueIn = m => { const [y, mo] = m.split('-').map(Number); return `${m}-${String(Math.min(s.sipDay, new Date(y, mo, 0).getDate())).padStart(2, '0')}`; };
-  let due = dueIn(today.slice(0, 7));
-  if (today > due) due = dueIn(addDays(today.slice(0, 8) + '28', 7).slice(0, 7));
+  let due = dateIn(today.slice(0, 7), s.sipDay);
+  if (today > due) due = dateIn(monthAfter(today.slice(0, 7)), s.sipDay);
   const inBank = a => String(a).startsWith(s.sipBank + '-');
   const paid = list.some(t => t.dir === 'dr' && t.c === 'Invest:MF' && inBank(t.acct) && t.date >= addDays(due, -3) && t.date <= due);
   const bals = Object.entries(balances(list, anchors)).filter(([a]) => inBank(a)).map(([, b]) => b);
@@ -202,6 +205,63 @@ export function sipCheck(list, s, today, anchors) {
   const short = paid || bal == null ? 0 : Math.max(0, s.sipAmount + (s.sipBuffer || 0) - bal);
   return { due, remind: addDays(due, -1), paid, bal, short, need: !paid && (bal == null || short > 0) };
 }
+
+// Payments that repeat every month (rent, subscriptions, the SIP): the same payee in the last two months, about the same
+// amount (±15%) on about the same day (±5). Paid this month = next one due next month; otherwise due this month, and
+// overdue 3 days after. Stops showing once a month is missed. skip: payees you said aren't recurring.
+// ponytail: two months is enough to guess; a coincidence (two similar food orders) is dismissed with "Not a bill".
+export function recurring(list, today, skip = []) {
+  const by = {}, month = today.slice(0, 7), prev = addDays(month + '-01', -1).slice(0, 7);
+  for (const t of list) {
+    if (t.dir !== 'dr' || t.friend || t.refund || /^(Transfer|Lending|Pass-through|Cash)$/.test(t.c) || (t.vague && /Other$/.test(t.c))) continue;
+    const k = merchantKey(t.desc), m = t.date.slice(0, 7);
+    if (!k || skip.includes(k) || m > month) continue;
+    const g = (by[k] ??= {});
+    if (!g[m] || t.amt > g[m].amt) g[m] = t; // one a month: the largest
+  }
+  const out = [];
+  for (const [key, g] of Object.entries(by)) {
+    const [b, a] = Object.keys(g).sort().slice(-2).map(m => g[m]), last = a?.date.slice(0, 7);
+    if (!b || monthAfter(b.date.slice(0, 7)) !== last || (last !== month && last !== prev)) continue;
+    if (Math.abs(a.amt - b.amt) > 0.15 * Math.max(a.amt, b.amt) || Math.abs(+a.date.slice(8) - +b.date.slice(8)) > 5) continue;
+    const due = dateIn(last === month ? monthAfter(month) : month, +a.date.slice(8));
+    out.push({ key, name: a.desc, amt: a.amt, c: a.c, due, status: last === month ? 'paid' : today > addDays(due, 3) ? 'overdue' : 'upcoming' });
+  }
+  return out;
+}
+
+// Credit card bills from statement SMS (parseCardBill). Paid = payments since the statement add up to it: credits to the
+// card, or a bank debit sorted as a transfer that names a card ("CRED", "credit card bill").
+export function cardBills(list, bills = {}, today) {
+  return Object.values(bills).filter(b => !b.deleted && b.due >= addDays(today, -45)).map(b => {
+    const from = localDate(b.at);
+    const paid = list.filter(t => t.date >= from && ((t.acct === b.acct && t.dir === 'cr')
+      || (t.dir === 'dr' && t.c === 'Transfer' && !t.acct.includes('-CARD') && /card|\bcc\b|\bcred\b/i.test(`${t.desc} ${t.raw || ''}`)))).reduce((a, t) => a + t.amt, 0);
+    return { key: b.acct, name: b.acct.replace('-CARD', ' card ••'), amt: b.total, min: b.min, due: b.due, card: true, status: paid >= b.total - 1 ? 'paid' : today > b.due ? 'overdue' : 'upcoming' };
+  });
+}
+
+// Everything with a date coming up: recurring payments, card bills, deposits maturing in the next 30 days.
+export function upcoming(list, doc, today) {
+  const fds = Object.values(doc.items || {}).filter(i => !i.deleted && i.maturity >= today && i.maturity <= addDays(today, 30))
+    .map(i => ({ key: i.id, name: `${i.name || i.kind} matures`, amt: i.value, due: i.maturity, status: 'upcoming', inflow: true }));
+  return [...recurring(list, today, doc.settings?.notRecurring), ...cardBills(list, doc.bills, today), ...fds].sort((a, b) => a.due.localeCompare(b.due));
+}
+
+// Bank money left once what falls due before your next income is paid. Next income = a month after the last one
+// (end of this month if none, or if it is late).
+export function projected(list, doc, today) {
+  const inc = list.find(t => t.dir === 'cr' && t.c === 'Income:Stipend'); // list is newest first
+  let next = inc && dateIn(monthAfter(inc.date.slice(0, 7)), +inc.date.slice(8));
+  if (!next || next <= today) next = dateIn(today.slice(0, 7), 31);
+  const bank = Object.entries(balances(list, doc.anchors)).reduce((x, [a, b]) => x + (b != null && !a.includes('-CARD') ? b : 0), 0);
+  const due = upcoming(list, doc, today).filter(u => !u.inflow && u.status !== 'paid' && u.due <= next);
+  return { next, bank, due, left: bank - due.reduce((a, u) => a + u.amt, 0) };
+}
+
+// Things you own or owe outside your bank and demat accounts, entered by hand (FD, PPF, EPF, NPS, gold, a loan…).
+export const ITEM_KINDS = ['FD', 'PPF', 'EPF', 'NPS', 'Gold', 'Property', 'Other asset', 'Loan'];
+export const itemValue = i => (i.kind === 'Loan' ? -i.value : i.value);
 
 // What a holding cost you. Newer holdings store the total invested; older hand-added ones stored a per-unit cost, and a
 // per-unit cost more than 10× today's price was almost certainly the total typed into that field.
@@ -242,5 +302,5 @@ export function mergeCas(holdings = {}, cas, resolved = {}, now = Date.now()) {
 export function merge(a, b) {
   const lww = (x, y) => (!x || (y && (y.updatedAt || 0) > (x.updatedAt || 0)) ? y : x);
   const map = k => { const o = { ...a[k] }; for (const [id, v] of Object.entries(b[k] || {})) o[id] = lww(o[id], v); return o; };
-  return { ...a, txns: map('txns'), holdings: map('holdings'), unparsed: map('unparsed'), learned: map('learned'), anchors: map('anchors'), settings: lww(a.settings, b.settings), inbox: lww(a.inbox, b.inbox) };
+  return { ...a, txns: map('txns'), holdings: map('holdings'), items: map('items'), bills: map('bills'), unparsed: map('unparsed'), learned: map('learned'), anchors: map('anchors'), settings: lww(a.settings, b.settings), inbox: lww(a.inbox, b.inbox) };
 }

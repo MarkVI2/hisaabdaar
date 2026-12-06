@@ -17,6 +17,7 @@ const DEFAULT_RULES = buildRules(DEFAULTS);
 const NOTICES = {
   classify: n => ({ title: 'New payment to sort', body: n > 1 ? `${n} payments need a category. Tap to choose.` : 'A payment needs a category. Tap to choose one.', tab: 'txns', tag: 'classify' }),
   unread: () => ({ title: "Couldn't read a bank message", body: 'Tap to see it in Settings → Unrecognised messages.', tab: 'settings', tag: 'unread' }),
+  due: () => ({ title: 'Due tomorrow', body: 'A bill, card payment or deposit is due tomorrow. Tap to see it.', tab: 'today', tag: 'due' }),
   sip: () => ({ title: 'Top up for your SIP', body: 'Your SIP is debited tomorrow and that account looks short. Tap to see how much to move.', tab: 'today', tag: 'sip' }),
   test: () => ({ title: 'Notifications are on', body: "You'll hear from me when a payment needs a category or your SIP account is short.", tab: 'today', tag: 'test' }),
 };
@@ -262,7 +263,11 @@ export default {
       await kvSet(db, 'ask', (b.ask || []).slice(0, 2000));
       return json({ ok: true });
     }
-    if (p === '/api/remind' && m === 'PUT') { const b = await req.json(); await kvSet(db, 'remind', { day: +b.day, date: String(b.date), need: !!b.need, checkedAt: Date.now() }); return json({ ok: true }); }
+    if (p === '/api/remind' && m === 'PUT') {
+      const b = await req.json(), bills = (Array.isArray(b.bills) ? b.bills : []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(0, 60);
+      await kvSet(db, 'remind', { day: +b.day || 0, date: String(b.date), need: !!b.need, bills, checkedAt: Date.now() });
+      return json({ ok: true });
+    }
 
     // Price proxy (adds CORS + 15 min edge cache). Stocks: Yahoo symbol e.g. RELIANCE.NS. MF: AMFI scheme code via mfapi.in.
     // isin (from a CAS): a fund's AMFI scheme code and NAV from AMFI's daily list, or a share's NSE / BSE symbol from Yahoo.
@@ -298,10 +303,14 @@ export default {
 
   // Daily 09:00 IST. On the day before the SIP, push unless your device confirmed (within 2 days) that ICICI has enough.
   // The device can only confirm when the app was opened, so silence is never assumed to mean "fine".
+  // Otherwise, the day before a bill or deposit your device listed (dates only).
   async scheduled(_, env) {
     const r = await kvGet(env.DB, 'remind'), today = istToday();
-    if (!r || +today.slice(8) !== r.day) return;
-    const confirmedOk = r.date === today && !r.need && Date.now() - r.checkedAt < 2 * 864e5;
-    if (!confirmedOk) await notify(env, 'sip');
+    if (!r) return;
+    if (+today.slice(8) === r.day) {
+      const confirmedOk = r.date === today && !r.need && Date.now() - r.checkedAt < 2 * 864e5;
+      if (!confirmedOk) return notify(env, 'sip');
+    }
+    if ((r.bills || []).includes(today)) await notify(env, 'due');
   },
 };

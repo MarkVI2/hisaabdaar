@@ -139,3 +139,14 @@ test('every API answer and every page carries no-cache / no-sniff / no-framing h
   const h = readFileSync(new URL('../web/_headers', import.meta.url), 'utf8');
   for (const want of ["script-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'", 'X-Content-Type-Options: nosniff', 'Referrer-Policy: no-referrer']) assert.ok(h.includes(want), want);
 });
+
+test('reminders: the server keeps only dates; the day before a listed bill it sends the generic "due tomorrow" notice', async () => {
+  const { call, DB, auth } = await server();
+  const today = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10); // the cron runs on Indian time
+  const put = await call('/api/remind', { method: 'PUT', token: auth, body: JSON.stringify({ day: 0, date: '', need: false, bills: [today, 'not a date', '<b>'] }) });
+  assert.equal(put.status, 200);
+  const kept = JSON.parse((await DB.prepare("SELECT v FROM kv WHERE k = 'remind'").first()).v);
+  assert.deepEqual(kept.bills, [today], 'only well-formed dates are stored');
+  await worker.scheduled({}, { DB });
+  assert.equal((await (await call('/api/notice', { token: auth })).json()).title, 'Due tomorrow');
+});

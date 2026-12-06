@@ -1,6 +1,6 @@
 import * as C from './crypto.js';
-import { parseSms, parseStatementFile, parseRows, parseCas, resolveAcct, addTxn, idOf, BANK_NAMES, localDate, merchantKey, isNoise, ownRules, taught, vague, isCashIn } from './parse.js';
-import { DEFAULTS, withDefaults, CATS, tagsOf, investedOf, ONE_OFF, friends, passThroughs, mergeKite, mergeCas, costOf, enrich, summary, merge, isSpend, spendOf, sumSpend, streak, addDays, balances, sipCheck } from './budget.js';
+import { parseSms, parseCardBill, parseStatementFile, parseRows, parseCas, resolveAcct, addTxn, idOf, BANK_NAMES, localDate, merchantKey, isNoise, ownRules, taught, vague, isCashIn } from './parse.js';
+import { DEFAULTS, withDefaults, CATS, tagsOf, investedOf, upcoming, projected, cardBills, ITEM_KINDS, itemValue, ONE_OFF, friends, passThroughs, mergeKite, mergeCas, costOf, enrich, summary, merge, isSpend, spendOf, sumSpend, streak, addDays, balances, sipCheck } from './budget.js';
 import { ic } from './icons.js';
 
 // ---- tiny IndexedDB key/value (CryptoKey objects are stored as non-extractable handles) ----
@@ -215,8 +215,10 @@ async function syncNow() {
     const inbox = await (await api('/inbox')).json(), known = [...new Set(Object.values(S.doc.txns).map(x => x.acct))];
     for (const m of inbox) {
       try {
-        const msg = await C.open(S.doc.inbox.priv, m.sealed), t = ownAccount(parseSms(msg.text, msg.from, msg.at), known);
-        if (t) { if (addTxn(S.doc.txns, t)) fresh.push(t.id); } // understood (a duplicate of one already here is simply skipped)
+        const msg = await C.open(S.doc.inbox.priv, m.sealed), bill = parseCardBill(msg.text, msg.from, msg.at);
+        const t = !bill && ownAccount(parseSms(msg.text, msg.from, msg.at), known);
+        if (bill) (S.doc.bills ??= {})[bill.acct] = { ...bill, updatedAt: Date.now() };
+        else if (t) { if (addTxn(S.doc.txns, t)) fresh.push(t.id); } // understood (a duplicate of one already here is simply skipped)
         else if (msg.text.trim() && !isNoise(msg.text)) (S.doc.unparsed ??= {})[`${msg.at}-${m.id}`] = { ...msg, updatedAt: Date.now() };
         S.dirty = true; view = null;
       } catch (e) { console.warn('inbox item', m.id, e); }
@@ -373,13 +375,26 @@ const toSort = L => L.filter(t => !t.cat && !t.acct.startsWith('cash') && (t.fri
 function accountsCard(L) {
   const bal = balances(L, S.doc.anchors), accts = Object.keys(bal).sort();
   if (!accts.length) return '';
+  const pr = projected(L, S.doc, shownDay);
   return `<section class="card"><h2>Accounts <b class="n">${inr2(Object.values(bal).reduce((a, b) => a + (b || 0), 0))}</b></h2>
+    ${pr.due.length ? `<p class="mute" style="margin:-4px 0 6px">${inr(pr.left)} left after ${pr.due.length} payment${pr.due.length > 1 ? 's' : ''} due by ${day(pr.next, { day: 'numeric', month: 'short' })} (${inr(pr.bank - pr.left)})</p>` : ''}
     ${accts.map(a => `<div class="row">${av('', 'bank')}<div class="grow"><div>${esc(label(a))}</div>
       <div class="mute">${bal[a] == null ? 'Balance unknown: set it below' : S.doc.anchors?.[a] ? 'estimated from your last balance + transactions' : 'from SMS / statement balance'}</div></div>
       <div class="amt n">${bal[a] == null ? '–' : inr2(bal[a])}</div></div>`).join('')}
     <details style="margin-top:8px"><summary class="mute">Set a balance (check your bank app)</summary><form data-form="bal"><div class="grid">
       <label>Account<select name="acct">${accts.map(a => `<option value="${esc(a)}">${esc(label(a))}</option>`).join('')}</select></label>
       <label>Balance now ₹<input name="bal" type="number" step="0.01" inputmode="decimal" required></label></div><button class="btn">Save</button></form></details></section>`;
+}
+
+// Recurring payments, card bills and maturing deposits: paid, due or overdue, soonest first.
+function comingUp(L, today) {
+  const u = upcoming(L, S.doc, today);
+  if (!u.length) return '';
+  const when = x => x.status === 'paid' ? `paid · next ${day(x.due, { day: 'numeric', month: 'short' })}` : x.status === 'overdue' ? `<span style="color:var(--bad)">overdue since ${day(x.due, { day: 'numeric', month: 'short' })}</span>`
+    : `${x.inflow ? '' : 'due '}${day(x.due, { day: 'numeric', month: 'short' })}${x.min ? ` · minimum ${inr(x.min)}` : ''}`;
+  return `<section class="card"><h2>Coming up</h2>${u.map(x => `<div class="row">${av(x.card ? 'Bills' : x.inflow ? 'Invest:Emergency' : x.c)}<div class="grow"><div>${esc(x.name)}</div>
+    <div class="mute">${when(x)}${x.card || x.inflow ? '' : ` · <a href="#" data-notrec="${esc(x.key)}">not a bill</a>`}</div></div><div class="amt n${x.inflow ? ' pos' : ''}">${inr(x.amt)}</div></div>`).join('')}
+    <p class="mute" style="margin-top:8px">Payments seen two months running, card bills from statement SMS, and deposits you added on Invest.</p></section>`;
 }
 
 function sipAlert(L, s, today) {
@@ -398,7 +413,8 @@ async function tellServer() {
   const L = list(), s = S.doc.settings, c = sipCheck(L, s, shownDay, S.doc.anchors);
   sent.cfg ??= await (await api('/config')).json();
   const put = async (path, body) => { if (sent[path] !== body) { await api(path, { method: 'PUT', body }); sent[path] = body; } };
-  if (c) await put('/remind', JSON.stringify({ day: +c.remind.slice(8), date: c.remind, need: c.need }));
+  const bills = upcoming(L, S.doc, shownDay).filter(u => u.status === 'upcoming').map(u => addDays(u.due, -1)).filter(d => d >= shownDay);
+  if (c || bills.length) await put('/remind', JSON.stringify({ day: c ? +c.remind.slice(8) : 0, date: c?.remind ?? '', need: !!c?.need, bills: [...new Set(bills)] }));
   const learned = Object.entries(S.doc.learned || {}).filter(([, v]) => !v.deleted);
   const keys = [...new Set([...L.filter(t => t.dir === 'dr' && t.c !== 'Other' && !t.friend).map(t => merchantKey(t.desc)), ...learned.filter(([, v]) => !v.friend).map(([k]) => k)])].filter(Boolean);
   const ask = learned.filter(([, v]) => v.friend).map(([k]) => k); // friends: ping for money in and out
@@ -553,6 +569,14 @@ function addBody(form) {
       <button class="btn" style="width:100%">Import</button></form>`;
 }
 
+const itemForm = (i = {}) => `<form data-form="item">${i.id ? `<input type="hidden" name="id" value="${esc(i.id)}">` : ''}<div class="grid">
+  <label>Type<select name="kind">${ITEM_KINDS.map(k => `<option${k === i.kind ? ' selected' : ''}>${k}</option>`).join('')}</select></label>
+  <label>Name<input name="name" value="${esc(i.name || '')}" placeholder="e.g. SBI FD" autocomplete="off"></label>
+  <label>Value now ₹<input name="value" type="number" step="0.01" min="0" inputmode="decimal" value="${i.value ?? ''}" required></label>
+  <label>Matures on (FD)<input name="maturity" type="date" value="${esc(i.maturity || '')}"></label></div>
+  <p class="mute hint">Update the value now and then (PPF and EPF passbooks, gold price). A loan's value is what you still owe.</p>
+  <button class="btn" style="width:100%">${i.id ? 'Save' : 'Add'}</button></form>`;
+
 // After a CAS import: every line of the statement, and whether the app has it.
 function casReport(cas, report) {
   const sum = cas.holdings.reduce((a, l) => a + l.value, 0), ok = cas.total == null || Math.abs(sum - cas.total) < 1;
@@ -594,6 +618,7 @@ const views = {
       <div style="display:flex;gap:8px;margin-top:8px"><input name="selfMatch" placeholder="e.g. john" autocapitalize="off" autocorrect="off" required><button class="btn" style="margin:0">Save</button></div></form>` : ''}
     <div class="insight">${insight(L, r, s, today)}</div>
     ${accountsCard(L)}
+    ${comingUp(L, today)}
     <section class="card"><h2>Last 7 days <b class="n">${inr(vals.reduce((a, b) => a + b, 0))}</b></h2>
       <div class="week">${r.allowance ? `<div class="lim" style="bottom:${21 + (r.allowance / max) * 85}px" title="Today's allowance ${inr(r.allowance)}"></div>` : ''}
       ${days.map((d, i) => `<button class="col${r.allowance && vals[i] > r.allowance ? ' over' : ''}${d === sel ? ' sel' : ''}" data-day="${d}" aria-pressed="${d === sel}" aria-label="${day(d)}: ${inr2(vals[i])} spent">
@@ -655,10 +680,12 @@ const views = {
         <div class="mute">${+h.qty} × ${p ? inr2(p) : '…'}${h.src === 'kite' ? ' · Kite' : h.src === 'cas' ? ` · CAS ${h.asOf ? day(h.asOf, { day: 'numeric', month: 'short' }) : ''}${h.dp ? ` · ${esc(h.dp.split(' ')[0])}` : ''} · <a href="#" data-delh="${esc(h.id)}">remove</a>` : ` · <a href="#" data-edith="${esc(h.id)}">edit</a> · <a href="#" data-delh="${esc(h.id)}">remove</a>`}</div></div>
         <div class="amt"><div class="n">${v != null ? inr(v) : '…'}</div>${v != null && c != null ? `<div class="n ${v < c ? 'neg' : 'pos'}" style="font-size:13px">${v >= c ? '▲' : '▼'} ${inr(Math.abs(v - c))}</div>` : ''}</div></div>`;
     }).join('');
-    const bal = balances(list(), S.doc.anchors);
-    const cash = Object.values(bal).reduce((a, b) => a + (b || 0), 0), pl = costed - cost;
-    return `<section class="hero"><div class="lab">Net worth</div><div class="big">${inr(cash + val)}</div>
+    const bal = balances(list(), S.doc.anchors), items = Object.values(S.doc.items || {}).filter(i => !i.deleted);
+    const cash = Object.values(bal).reduce((a, b) => a + (b || 0), 0), pl = costed - cost, other = items.reduce((a, i) => a + itemValue(i), 0);
+    const cards = cardBills(list(), S.doc.bills, shownDay).filter(b => b.status !== 'paid').reduce((a, b) => a + b.amt, 0);
+    return `<section class="hero"><div class="lab">Net worth</div><div class="big">${inr(cash + val + other - cards)}</div>
       <div class="chips" style="margin-top:12px"><span class="chip">${ic('bank')} Bank ${inr(cash)}</span><span class="chip">${ic('trend')} Holdings ${inr(val)}</span>
+      ${items.length ? `<span class="chip">${ic('shield')} Other ${inr(other)}</span>` : ''}${cards ? `<span class="chip">${ic('receipt')} Card bills −${inr(cards)}</span>` : ''}
       <span class="chip">${pl >= 0 ? '▲' : '▼'} P&amp;L ${inr(Math.abs(pl))}${cost ? ` (${((pl / cost) * 100).toFixed(1)}%)` : ''}</span></div></section>
     ${accountsCard(list())}
     <section class="card"><h2>Holdings <button class="link" data-act="kite" style="min-height:0;padding:0">${ic('swap')} Sync from Kite</button></h2>
@@ -671,6 +698,11 @@ const views = {
       <label>Total invested ₹<input name="invested" type="number" step="any" min="0" inputmode="decimal" required></label></div>
       <p class="mute" style="margin-top:8px">Stocks: NSE symbol + <code>.NS</code>. Mutual funds: AMFI scheme code (search on mfapi.in).</p>
       <button class="btn">Add</button></form></details>
+    <section class="card"><h2>Other assets and loans <b class="n">${inr(other)}</b></h2>
+      ${items.map(i => `<div class="row">${av(i.kind === 'Loan' ? 'Lending' : 'Invest:Emergency')}<div class="grow"><div>${esc(i.name || i.kind)}</div>
+        <div class="mute">${esc(i.kind)}${i.maturity ? ` · matures ${day(i.maturity, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''} · <a href="#" data-editi="${esc(i.id)}">edit</a> · <a href="#" data-deli="${esc(i.id)}">remove</a></div></div>
+        <div class="amt n${i.kind === 'Loan' ? ' neg' : ''}">${inr(itemValue(i))}</div></div>`).join('') || '<p class="mute">FDs, PPF, EPF, NPS, gold, property, or a loan you owe: they count in your net worth.</p>'}
+      <details style="margin-top:8px"><summary class="mute">Add one</summary>${itemForm()}</details></section>
     <details class="card"><summary>Import a CAS (PDF)</summary><form data-form="cas">
       <p class="mute" style="margin-top:8px">CDSL: cdslindia.com → CAS, or the monthly email. Each holding is checked against what is here: Kite and hand-added ones are not added twice.</p>
       <label>File<input name="file" type="file" accept=".pdf,application/pdf" required></label><button class="btn">Import</button></form></details>`;
@@ -711,14 +743,14 @@ const views = {
         <textarea name="rules" spellcheck="false" autocapitalize="off" placeholder="campus canteen|mess => Food">${esc(ownRules(s))}</textarea></label>
         <p class="mute hint">Checked before the built-in Indian merchant list. Categories: ${CATS.filter(c => !c.startsWith('Income')).map(nice).join(', ')}.</p>${save}</form>`))
     + group('Notifications', row('bulb', 'This device', { granted: 'On', denied: 'Blocked', default: 'Off', unsupported: 'Home Screen app only' }[perm],
-        `<p class="mute">Payments that need a category, and the SIP top-up reminder.</p>
+        `<p class="mute">Payments that need a category, the SIP top-up reminder, and the day before a bill, card payment or deposit is due.</p>
         ${perm === 'denied' ? '<p class="mute hint">Blocked: allow them in iPhone Settings → Notifications → Hisaabdaar.</p>' : ''}
         <div style="display:flex;gap:8px"><button class="btn" data-act="push" style="flex:1">${perm === 'granted' ? 'Re-register' : 'Turn on'}</button><button class="btn ghost" data-act="pushtest" style="flex:1">Send a test</button></div>`, perm !== 'granted'))
     + group('Bank SMS', row('phone', 'iPhone Shortcut', 'Setup', `<ol class="steps"><li>Shortcuts → Automation → <b>+</b> → Message. Message Contains <code>debited</code>, Run Immediately.</li>
         <li>Action <b>Get Contents of URL</b>: Method POST, this URL: <button class="link" data-act="copyurl">Copy URL</button></li>
         <li>Header <code>Authorization</code> = <code>Bearer </code> + your token: <button class="link" data-act="token">Copy token</button></li>
         <li>Request Body JSON: <code>text</code> = Shortcut Input → Content, <code>from</code> = Sender.</li>
-        <li>Repeat with <code>credited</code>. Turn off "Notify When Run".</li></ol>
+        <li>Repeat with <code>credited</code>, and with <code>due</code> for credit card bills. Turn off "Notify When Run".</li></ol>
         <p class="mute hint">Think someone else has your token? <button class="link" data-act="newtoken">Replace it</button>. The old one stops working at once; paste the new one into both automations.</p>`)
       + (un.length ? row('alert', 'Unrecognised messages', `${un.length}`, un.map(([k, u]) => `<div class="row"><div class="grow" style="white-space:normal"><div class="mute">${esc(u.from)}</div>
         <div class="raw">${esc(u.text)}</div></div><button class="link" data-dun="${esc(k)}">Dismiss</button></div>`).join('') + '<p class="mute hint">Send these to me to teach the app the format.</p>', true) : ''))
@@ -787,7 +819,7 @@ document.addEventListener('click', async e => {
   if (who) return setWho(sheetId(), who.dataset.who);
   const add = e.target.closest('[data-add]');
   if (add) { S.sheet.form = add.dataset.add || null; return renderSheet(); }
-  const el = e.target.closest('[data-tab],[data-act],[data-del],[data-delh],[data-dun],[data-open],[data-filter],[data-forget],[data-day],[data-income],[data-pass],[data-edith],[data-tagq]');
+  const el = e.target.closest('[data-tab],[data-act],[data-del],[data-delh],[data-dun],[data-open],[data-filter],[data-forget],[data-day],[data-income],[data-pass],[data-edith],[data-tagq],[data-editi],[data-deli],[data-notrec]');
   if (e.target.closest('.sheet') && !el?.closest('.sheet')) return; // inside the sheet: only its own buttons act, never the backdrop's close
   if (!el) return;
   e.preventDefault();
@@ -819,6 +851,9 @@ document.addEventListener('click', async e => {
       <button class="btn" style="width:100%">Save</button></form>` };
     renderSheet();
   }
+  else if (d.editi) { S.sheet = { mode: 'html', html: `<p class="q" style="margin-top:0">Edit ${esc(S.doc.items[d.editi].name || S.doc.items[d.editi].kind)}</p>${itemForm(S.doc.items[d.editi])}` }; renderSheet(); }
+  else if (d.deli) change(doc => Object.assign(doc.items[d.deli], { deleted: true, updatedAt: now }));
+  else if (d.notrec) { saveSettings({ notRecurring: [...(S.doc.settings.notRecurring || []), d.notrec] }); status("Got it: that's not a bill"); }
   else if (d.delh) change(doc => Object.assign(doc.holdings[d.delh], { deleted: true, updatedAt: now }));
   else if (d.dun) change(doc => Object.assign(doc.unparsed[d.dun], { deleted: true, updatedAt: now }));
   else if (d.act === 'newtoken') {
@@ -941,11 +976,25 @@ document.addEventListener('submit', async e => {
       status('');
     }
     if (form.dataset.form === 'sms') {
+      const bill = parseCardBill(v.text, '');
+      if (bill) {
+        change(doc => ((doc.bills ??= {})[bill.acct] = { ...bill, updatedAt: now }));
+        closeSheet();
+        return status(`Card bill: ${inr2(bill.total)} due ${day(bill.due)}`);
+      }
       const t = ownAccount(parseSms(v.text, ''), [...new Set(list().map(x => x.acct))]);
       if (!t) throw new Error("Couldn't read that as a bank transaction");
       change(doc => addTxn(doc.txns, t));
       status(`Added ${t.dir === 'cr' ? 'credit' : 'debit'} ${inr(t.amt)} · ${t.desc}`);
       closeSheet();
+    }
+    if (form.dataset.form === 'item') {
+      const id = v.id || 'i:' + C.randB64(9), value = +v.value;
+      if (!(value >= 0)) throw new Error('Enter its value in ₹');
+      if (!ITEM_KINDS.includes(v.kind)) throw new Error('Pick a type');
+      change(doc => ((doc.items ??= {})[id] = { id, kind: v.kind, name: v.name.trim().slice(0, 60), value, maturity: v.maturity || undefined, updatedAt: now }));
+      if (v.id) closeSheet();
+      status('Saved');
     }
     if (form.dataset.form === 'bal') {
       change(doc => ((doc.anchors ??= {})[v.acct] = { bal: +v.bal, at: now, updatedAt: now }));
@@ -1173,4 +1222,4 @@ setInterval(() => { checkDay(); if (document.visibilityState === 'visible') sync
 boot().catch(e => status(e.message));
 
 // For test/ui.test.mjs: drives the real handlers without a browser.
-export const __test = { S, views, list, renderSheet, recheckUnparsed, notice, renderAll: () => render(), reset: () => (view = null) };
+export const __test = { S, views, list, renderSheet, casReport, recheckUnparsed, notice, renderAll: () => render(), reset: () => (view = null) };
