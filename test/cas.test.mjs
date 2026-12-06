@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 import { readPdf } from '../web/pdf.js';
 import { parseCas } from '../web/parse.js';
 import { mergeCas } from '../web/budget.js';
@@ -54,8 +55,15 @@ test('CAS PDF: every holding with its account, units, price and value; transacti
   assert.equal(cas.holdings.reduce((a, h) => a + h.value, 0), cas.total, "adds up to the statement's total");
 });
 
-test('CAS PDF: a locked PDF, or a file that is not a PDF, gives a clear message', async () => {
-  await assert.rejects(readPdf(new TextEncoder().encode('%PDF-1.7\n1 0 obj <</Filter/Standard>> endobj trailer <</Encrypt 1 0 R>>')), /locked with a password/);
+// The same statement locked by MuPDF (mutool clean -E …) with every scheme banks and depositories use: RC4 40 and 128 bit,
+// AES-128, AES-256; and one with only an owner password, which opens without asking.
+test('CAS PDF: password-locked statements open with the right password from the list, and only with it', async () => {
+  const fixture = f => new Uint8Array(readFileSync(new URL(`fixtures/cas-${f}.pdf`, import.meta.url)));
+  for (const f of ['rc4-40', 'rc4-128', 'aes-128', 'aes-256']) {
+    assert.equal(parseCas(await readPdf(fixture(f), ['not it', 'EXAMP1234X'])).total, 9550, f);
+    await assert.rejects(readPdf(fixture(f), ['examp1234x']), /locked with a password\. Add it in Settings/, `${f}: a wrong password`);
+  }
+  assert.equal(parseCas(await readPdf(fixture('owner-only'))).holdings.length, 3);
   await assert.rejects(readPdf(new TextEncoder().encode('hello')), /isn't a PDF/);
 });
 
