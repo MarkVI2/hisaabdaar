@@ -803,7 +803,7 @@ const views = {
         and holds your SMS token, which can only add messages. Replacing the token means pasting the script again.</p>`)
       + row('lock', 'Statement passwords', `${pdfPasswords(true).length || 'None'}`, `<form data-form="settings"><label>One per line
         <textarea name="pdfPasswords" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="ABCDE1234F">${esc(s.pdfPasswords || '')}</textarea></label>
-        <p class="mute hint">Emailed statements are locked. A CAS: your PAN in capitals. Bank and card statements: the email says which (often part of your name and your date of birth). Kept encrypted like the rest.</p>${save}</form>`)
+        <p class="mute hint">Emailed statements are locked. A CAS: your PAN in capitals. Bank and card statements: the email says which: often your full account number or customer ID, or part of your name with your date of birth (type the finished password, e.g. <code>JOHN0101</code>). Each one is tried on every statement. Kept encrypted like the rest.</p>${save}</form>`)
       + row('file', 'Documents', `${docs.length}`, docs.length ? `<div class="plist">${docs.slice(0, 30).map(([k, d]) => `<div class="row"><div class="grow" style="white-space:normal"><div>${esc(d.name)}</div>
         <div class="mute">${esc(String(d.from).replace(/<.*$/, '').trim())} · ${day(localDate(d.at), { day: 'numeric', month: 'short' })} · ${d.status === 'cas' ? `CAS, ${d.report.length} holdings checked · <a href="#" data-docr="${esc(k)}">see</a>`
           : d.status === 'locked' ? '<span style="color:var(--warn)">locked: add its password above</span>' : esc(d.why || 'not read')}</div></div></div>`).join('')}</div>
