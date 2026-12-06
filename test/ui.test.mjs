@@ -207,6 +207,29 @@ test('coming up: a payment seen two months running is listed; "not a bill" stops
   assert.ok(!text(views.today()).includes('Coming up'));
 });
 
+test('bank emails: the copied Apps Script posts new labelled mail to the inbox once, with your URL and token', async () => {
+  await fresh();
+  await tap({ act: 'gmailscript' });
+  assert.ok(clip.includes("const URL = 'https://finance.test/api/inbox', TOKEN = 'tok'"));
+  const posts = [], props = {}, mail = (at, body) => ({ getDate: () => new Date(at), getPlainBody: () => body, getFrom: () => 'HDFC Bank <alerts@hdfcbank.net>' });
+  const thread = { getMessages: () => [mail(Date.now() - 3 * 864e5, 'old'), mail(Date.now() - 60e3, 'Dear Customer,\n\n Rs.500.00 has been debited ' + 'x'.repeat(900))] };
+  const fakes = {
+    GmailApp: { getUserLabelByName: n => (n === 'Hisaabdaar' ? { getThreads: () => [thread] } : null) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k], setProperty: (k, v) => (props[k] = v) }) },
+    UrlFetchApp: { fetch: (url, o) => (posts.push([url, o.headers.Authorization, JSON.parse(o.payload)]), { getResponseCode: () => 200 }) },
+    ScriptApp: { newTrigger: () => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => (props.every = n) }) }) }) },
+  };
+  const run = fn => new Function(...Object.keys(fakes), clip + `\n${fn}();`)(...Object.values(fakes));
+  run('setup');
+  assert.equal(props.every, 5);
+  assert.equal(posts.length, 1, 'only mail from the last day on the first run');
+  const [url, auth, body] = posts[0];
+  assert.deepEqual([url, auth, body.from], ['https://finance.test/api/inbox', 'Bearer tok', 'HDFC Bank <alerts@hdfcbank.net>']);
+  assert.ok(body.text.startsWith('Dear Customer, Rs.500.00 has been debited') && body.text.length === 600);
+  run('forward');
+  assert.equal(posts.length, 1, 'nothing sent twice');
+});
+
 test('amounts show to two decimals: ₹1,234.50/- (rows, details, account balances)', async () => {
   await fresh([tx('a', today, 1234.5, 'dr', 'Go Grab', { bal: 19367.38 })]);
   assert.ok(text(views.txns()).includes('₹1,234.50/-'));

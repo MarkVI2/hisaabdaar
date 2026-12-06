@@ -752,6 +752,10 @@ const views = {
         <li>Request Body JSON: <code>text</code> = Shortcut Input → Content, <code>from</code> = Sender.</li>
         <li>Repeat with <code>credited</code>, and with <code>due</code> for credit card bills. Turn off "Notify When Run".</li></ol>
         <p class="mute hint">Think someone else has your token? <button class="link" data-act="newtoken">Replace it</button>. The old one stops working at once; paste the new one into both automations.</p>`)
+      + row('clip', 'Bank emails (Gmail)', 'Setup', `<ol class="steps"><li>Gmail on a computer → search your bank's alert sender (e.g. <code>from:alerts@hdfcbank.net</code>) → Create filter → Apply the label <code>Hisaabdaar</code>.</li>
+        <li><b>script.google.com</b> → New project → replace the code with this script: <button class="link" data-act="gmailscript">Copy script</button></li>
+        <li>Save, pick <code>setup</code> next to Run, and allow access once. It then checks the label every 5 minutes.</li></ol>
+        <p class="mute hint">For cards and banks that email alerts instead of texting. The script, in your own Google account, holds your SMS token: it can only add messages. Replacing the token above means pasting the script again.</p>`)
       + (un.length ? row('alert', 'Unrecognised messages', `${un.length}`, un.map(([k, u]) => `<div class="row"><div class="grow" style="white-space:normal"><div class="mute">${esc(u.from)}</div>
         <div class="raw">${esc(u.text)}</div></div><button class="link" data-dun="${esc(k)}">Dismiss</button></div>`).join('') + '<p class="mute hint">Send these to me to teach the app the format.</p>', true) : ''))
     + group('Data & security', row('swap', 'Sync', S.lastSync ? `Synced ${S.lastSync}` : 'Not yet', `<button class="btn" data-act="sync" style="width:100%">Sync now</button>`)
@@ -866,6 +870,7 @@ document.addEventListener('click', async e => {
     await navigator.clipboard.writeText(token).catch(() => {});
     status('New token copied. Paste it into both Shortcut automations.');
   }
+  else if (d.act === 'gmailscript') { await navigator.clipboard.writeText(gmailScript()); status('Script copied'); }
   else if (d.act === 'token') { await navigator.clipboard.writeText(S.doc.inbox.token); status('Inbox token copied'); }
   else if (d.act === 'sync') sync();
   else if (d.act === 'sheetclose') closeSheet();
@@ -1095,6 +1100,28 @@ async function finish() {
   render();
 }
 
+// Bank alert emails: a Google Apps Script in your own Google account posts mail you labelled "Hisaabdaar" to the same
+// inbox as the SMS (your server can't receive mail without a paid domain). It runs every 5 minutes.
+// ponytail: only the first 600 characters are sent: alerts say it up front, and footers ("never share your OTP") read as noise.
+const gmailScript = () => `// Hisaabdaar: sends bank alert emails labelled "Hisaabdaar" to your app. Run setup once.
+const URL = '${location.origin}/api/inbox', TOKEN = '${S.doc.inbox.token}';
+function setup() { ScriptApp.newTrigger('forward').timeBased().everyMinutes(5).create(); forward(); }
+function forward() {
+  const label = GmailApp.getUserLabelByName('Hisaabdaar'), props = PropertiesService.getScriptProperties();
+  const since = +(props.getProperty('since') || Date.now() - 864e5);
+  let last = since;
+  for (const thread of label ? label.getThreads(0, 50) : []) for (const m of thread.getMessages()) {
+    const at = m.getDate().getTime();
+    if (at <= since) continue;
+    const text = m.getPlainBody().replace(/\\s+/g, ' ').trim().slice(0, 600);
+    const r = UrlFetchApp.fetch(URL, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + TOKEN }, payload: JSON.stringify({ text, from: m.getFrom() }) });
+    if (r.getResponseCode() !== 200) throw new Error('Hisaabdaar said ' + r.getResponseCode() + ': ' + r.getContentText());
+    last = Math.max(last, at);
+  }
+  props.setProperty('since', String(last));
+}
+`;
 const download = (name, text, type) => Object.assign(document.createElement('a'), { download: name, href: URL.createObjectURL(new Blob([text], { type })) }).click();
 
 function notice(ok, title, msg, ms = 10000) {

@@ -141,7 +141,11 @@ test('every API answer and every page carries no-cache / no-sniff / no-framing h
 });
 
 test('reminders: the server keeps only dates; the day before a listed bill it sends the generic "due tomorrow" notice', async () => {
-  const { call, DB, auth } = await server();
+  const { call, DB, auth, inbox } = await server();
+  for (const text of ['Your HDFC Bank Credit Card XX1234 statement is generated. Total due: Rs.5,432.10, Min due: Rs.272.00, Due date: 05-01-2027.',
+    'E-stmt for SBI Credit Card ending 5678 dated 20/12/2026 has been sent. Total Amt Due Rs 3,210; Min Amt Due Rs 200; Payable by 09/01/2027.'])
+    assert.equal((await call('/api/inbox', { method: 'POST', token: inbox, body: JSON.stringify({ text, from: 'AX-HDFCBK' }) })).status, 200);
+  assert.equal(await DB.prepare("SELECT v FROM kv WHERE k = 'notice'").first(), null, "a card bill SMS is neither 'unreadable' nor a payment to sort");
   const today = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10); // the cron runs on Indian time
   const put = await call('/api/remind', { method: 'PUT', token: auth, body: JSON.stringify({ day: 0, date: '', need: false, bills: [today, 'not a date', '<b>'] }) });
   assert.equal(put.status, 200);

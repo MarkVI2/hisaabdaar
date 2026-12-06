@@ -27,10 +27,14 @@ The demo and screenshots use made-up data. The screenshots follow your GitHub th
 ## Features
 
 - **Daily allowance** from a percentage of last month's income. The remainder goes to investments.
-- **Automatic tracking** from bank SMS (iPhone Shortcut), statements, or entries you add.
+- **Automatic tracking** from bank SMS (iPhone Shortcut), bank alert emails (a Google Apps Script), statements, or entries you add.
 - **Auto-tagging** of Indian merchants. The app remembers your payees and asks about payments to friends.
-- **Investments** from Zerodha Kite, with live prices.
-- **Reminders** when a payment needs a category, or your SIP account is low.
+- **Notes and #tags** on any payment. A tag adds up a trip or a project.
+- **Coming up:** payments that repeat every month, credit card bills from statement SMS, and deposits about to mature. Each shows as paid, due or overdue, and your accounts show what is left after the payments due before your next income.
+- **Investments** from Zerodha Kite, with live prices, and from a CDSL / NSDL CAS PDF. The import checks every holding in the statement against what the app already has.
+- **Net worth** including FDs, PPF, EPF, NPS, gold, property and loans you enter, minus unpaid card bills.
+- **Reminders** when a payment needs a category, your SIP account is low, or something is due tomorrow.
+- **CSV export** of every transaction.
 
 ## Setup
 

@@ -1,6 +1,6 @@
 // API for the PWA. Stores only ciphertext, token hashes and salted payee hashes; static files in web/ are served by Workers Assets.
 import { seal, sha256, knownHash, b64 } from '../web/crypto.js';
-import { parseSms, isNoise, buildRules, categorise, merchantKey } from '../web/parse.js';
+import { parseSms, parseCardBill, isNoise, buildRules, categorise, merchantKey } from '../web/parse.js';
 import { DEFAULTS } from '../web/budget.js';
 
 // API answers are never cached anywhere and never content-sniffed
@@ -105,7 +105,7 @@ async function notify(env, kind) {
 
 // Runs on each incoming SMS, while the plaintext is in memory anyway: ping only for payments it can't place.
 async function classifyCheck(env, msg) {
-  if (isNoise(msg.text)) return;
+  if (isNoise(msg.text) || parseCardBill(msg.text, msg.from)) return; // a card bill is shown on Today, never asked about
   const t = parseSms(msg.text, msg.from);
   if (!t) return notify(env, 'unread');
   const h = await knownHash(await salt(env.DB), merchantKey(t.desc));
