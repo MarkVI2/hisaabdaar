@@ -87,7 +87,7 @@ test('import: an SC CSV file is read, the account is detected, the sheet closes'
   await fresh();
   const csv = ["Supervalue Savings a/c,'99912344567,INR,\"1,000.00 CR\"", '', 'Account transactions shown:,01/11/2026 To 02/12/2026', '',
     '\tDate,Transaction,Currency,Deposit,Withdrawal,Running Balance',
-    '\t\t30/11/2026,"NEFT|HDFCN52026113002535148 ACME AEROSPACE P",INR,"13,333.00","","13,333.00"'].join('\n');
+    '\t\t30/11/2026,"NEFT|HDFCN20260000000000001 ACME AEROSPACE P",INR,"12,500.00","","12,500.00"'].join('\n');
   await tap({ act: 'add' }); await tap({ add: 'import' }, true);
   await submit('import', { acct: '', file: { arrayBuffer: async () => new TextEncoder().encode(csv).buffer } });
   assert.equal(S.sheet, null);
@@ -361,7 +361,7 @@ test('filters and month arrows', async () => {
 test('settings: each section shows its value and saves on its own', async () => {
   await fresh([tx('a', today, 120, 'dr', 'Go Grab')]);
   let h = text(views.settings());
-  for (const s of ['Your name Not set', 'Spending 30% of stipend', 'Income Stipend → SC', 'Investing ₹2,500 MF · 80% stocks', 'SIP ₹2,500 on day 20 · ICICI', 'Known payees 0', 'Your extra rules 0'])
+  for (const s of ['Your name Not set', 'Spending 30% of stipend', 'Income Stipend → SC', 'Investing ₹1,500 MF · 80% stocks', 'SIP ₹1,500 on day 15 · ICICI', 'Known payees 0', 'Your extra rules 0'])
     assert.ok(h.includes(s), s);
   await submit('settings', { selfMatch: 'johnny' });
   await submit('settings', { spendPct: '25', contractSpendPct: '10', graceDays: '3' });
@@ -614,7 +614,7 @@ test('lock: passphrase opens this device\'s copy offline; Face ID / Touch ID thr
 });
 
 test('every screen renders without undefined / NaN', async () => {
-  await fresh([tx('a', today, 120, 'dr', 'Go Grab'), tx('b', today, 13333, 'cr', 'NEFT ACME', { acct: 'SC-4567' })]);
+  await fresh([tx('a', today, 120, 'dr', 'Go Grab'), tx('b', today, 12500, 'cr', 'NEFT ACME', { acct: 'SC-4567' })]);
   for (const v of Object.keys(views)) assert.doesNotMatch(views[v](), /undefined|NaN|\[object/, v);
   await settle();
 });

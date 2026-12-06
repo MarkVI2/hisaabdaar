@@ -27,7 +27,7 @@ const BAL_ONLY = /balance is (?:rs|inr|₹)|has avl bal of|account balance|avail
 const DESC = [
   /;\s*([^.;]+?)\s+credited/i, // ICICI: "...; SWIGGY credited."
   /([\w.\-]+@[a-z]+)\b/i, // VPA
-  /\binfo[:\s]*([^.]+?)(?=\.|$)/i, // "Info NEFT-...-NAME." / "InfoBIL*BPAY*0012."
+  /\binfo[:\s]*([^.]+?)(?=\.|$)/i, // "Info NEFT-...-NAME." / "InfoBIL*BPAY*0042."
   /\b(?:to|from|towards|at)\s+(?!your\b|a\/c\b|ac\b)(.+?)(?=\s*(?:[.;]\s|[.;]?$|\bon\s|\bref\b|\bavl\b))/i,
 ];
 const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
@@ -352,7 +352,7 @@ export const isFriend = (t, learned) => !!taught(t, learned)?.friend;
 export const isCashIn = t => t.dir === 'cr' && /\bcash\b|\bcam\b|\bcdm\b|cash ?dep/i.test(`${t.desc} ${t.raw || ''}`);
 
 // The bank didn't say who this was: only a bank's name ("YES BANK"), a masked UPI ID ("XX8885@ptyes"), or a bare code
-// ("BIL*BPAY*0012"). Nothing to learn from, so these are asked about one payment at a time.
+// ("BIL*BPAY*0042"). Nothing to learn from, so these are asked about one payment at a time.
 export const vague = (d, raw = '') => {
   const s = String(d ?? '').trim();
   if (/^a\/c \d+$/i.test(s)) return false; // SC: "paid to a/c XX0053" is a stable payee

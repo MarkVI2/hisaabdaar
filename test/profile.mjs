@@ -5,5 +5,5 @@ import { withDefaults } from '../web/budget.js';
 export const PROFILE = withDefaults({
   onboarded: true, incomeName: 'Stipend', sideIncomeName: 'Contract',
   stipendBank: 'SC', contractBank: 'ICICI', spendPct: 30, graceDays: 5,
-  mfFixed: 2500, stocksPct: 80, sipDay: 20, sipAmount: 2500, sipBank: 'ICICI', sipBuffer: 500,
+  mfFixed: 1500, stocksPct: 80, sipDay: 15, sipAmount: 1500, sipBank: 'ICICI', sipBuffer: 500,
 });

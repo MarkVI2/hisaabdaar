@@ -50,7 +50,7 @@ const GRID = [
   ['DETAILED STATEMENT'],
   ['Account Number', '999900001321 ( INR )  - JOHN DOE'],
   ['S No.', 'Value Date', 'Transaction Date', 'Cheque Number', 'Transaction Remarks', 'Withdrawal Amount(INR)', 'Deposit Amount(INR)', 'Balance(INR)'],
-  ['1', '20/11/2026', '20/11/2026', '', 'BIL/BPAY/000000000504/MIRAE ASSE/MAEB0000-A0', '2500.00', '0.00', '1.13'],
+  ['1', '15/11/2026', '15/11/2026', '', 'BIL/BPAY/000000000999/EXAMPLE MF/EXMF0000-A0', '1500.00', '0.00', '1.13'],
   ['2', '21/11/2026', '21/11/2026', '', 'UPI/FRIEND NAM/XX07-1@okicici/UPI/ICIC', '0.00', '3000.00', '3001.13'],
   ['3', '22/11/2026', '22/11/2026', '', 'UPI/S R Mart/XX6179@ybl/UPI/YES BANK L', '85.00', '0.00', '2916.13'],
   ['4', '23/11/2026', '23/11/2026', '', 'UPI/Jane Doe S/XXtick@pingpay/movie/St', 328, 0, 2588.13],
@@ -80,7 +80,7 @@ test('ICICI statement: account from header, matched to the SMS account, ref-less
   assert.deepEqual(fixed.map(r => addTxn(txns, r)), [true, true, false, true, true], 'the S R Mart row was already captured by SMS');
   assert.equal(fixed.map(r => addTxn(txns, r)).filter(Boolean).length, 0, 're-import adds nothing');
   const L = enrich(txns, DEFAULTS), c = d => L.find(t => t.desc === d)?.c;
-  assert.deepEqual([c('MIRAE ASSE'), c('S R Mart'), c('Jane Doe S'), c('CASH DEP-Other'), c('FRIEND NAM')],
+  assert.deepEqual([c('EXAMPLE MF'), c('S R Mart'), c('Jane Doe S'), c('CASH DEP-Other'), c('FRIEND NAM')],
     ['Invest:MF', 'Groceries', 'Other', 'Income:Other', 'Income:Other'], 'your UPI note ("movie") is not the payee; cash deposit is not contract pay');
   assert.equal(balances(L, {})['ICICI-321'], 6588.13, 'balance follows the statement order');
 });
