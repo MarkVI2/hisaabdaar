@@ -44,6 +44,13 @@ async function guard(db, req, kind, ok) {
   await kvSet(db, k, { n, until });
   return until ? json({ error: 'too many tries', until }, 429) : json({ error: 'unauthorised', left: TRIES - (n % TRIES) }, 401);
 }
+// A request body of at most max bytes, or null. Content-Length can be left out (chunked), so the stream itself is counted.
+async function capped(req, max) {
+  if (+req.headers.get('content-length') > max) return null;
+  const r = req.body?.getReader(), parts = [];
+  for (let n = 0, c; r && !(c = await r.read()).done;) { if ((n += c.value.length) > max) { await r.cancel(); return null; } parts.push(c.value); }
+  return new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+}
 const isWrap = w => typeof w?.iv === 'string' && typeof w?.ct === 'string' && w.iv.length < 40 && w.ct.length < 200;
 // Browsers' push services only: the Worker never posts to an address someone made up.
 const PUSH_HOSTS = /(?:^|\.)(?:push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
@@ -149,8 +156,8 @@ export default {
 
     // iPhone Shortcut posts each bank SMS here with the write-only inbox token. Sealed before storing.
     if (p === '/api/inbox' && m === 'POST') {
-      if (+req.headers.get('content-length') > 4000) return bad(413, 'too long'); // before reading or parsing anything
-      const body = await req.text();
+      const body = await capped(req, 4000); // before parsing anything
+      if (body == null) return bad(413, 'too long');
       let msg;
       try { msg = JSON.parse(body); } catch { msg = { text: body }; }
       // Shape of the last Shortcut request, for debugging the automation (never the content).
@@ -182,10 +189,15 @@ export default {
     if (p === '/api/docs' && m === 'POST') {
       if (+req.headers.get('content-length') > 1_450_000) return bad(413, 'too big');
       if (!row || hash !== row.inbox_hash) return bad(401, 'unauthorised');
-      const b = await req.json().catch(() => null);
-      if (b?.pdf?.length > 1_400_000) return bad(413, 'too big'); // no content-length when sent in chunks
+      const t = await capped(req, 1_450_000);
+      if (t == null) return bad(413, 'too big');
+      let b = null;
+      try { b = JSON.parse(t); } catch {}
+      if (b?.pdf?.length > 1_400_000) return bad(413, 'too big');
       if (typeof b?.pdf !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(b.pdf)) return bad(400, 'send { pdf: base64, name, from, subject }');
-      if ((await db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE length(sealed) > 8000').first()).n >= 10) return bad(429, 'documents waiting: open the app to collect them');
+      // every message counts toward the 500 a leaked token can leave waiting; big ones also toward 10 documents
+      const w = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(length(sealed) > 8000), 0) AS big FROM inbox').first();
+      if (w.n >= 500 || w.big >= 10) return bad(429, 'documents waiting: open the app to collect them');
       const doc = { name: String(b.name ?? 'document.pdf').slice(0, 120), subject: String(b.subject ?? '').slice(0, 200), pdf: b.pdf };
       await db.prepare('INSERT INTO inbox (sealed, created) VALUES (?, ?)').bind(await seal(JSON.parse(row.pubkey), { text: '', from: String(b.from ?? '').slice(0, 200), at: Date.now(), doc }), Date.now()).run();
       return json({ ok: true });

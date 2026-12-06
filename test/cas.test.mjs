@@ -92,3 +92,37 @@ test('CAS merge: Kite and hand-added holdings are matched, not doubled; new line
   assert.ok(Object.values(again).filter(h => h.src === 'cas').every(h => h.deleted));
   assert.equal(Object.values(again).filter(h => !h.deleted).length, 2);
 });
+
+// Pentest regressions: PDFs reach the app from any email that passes as a bank's, and every device reads them on sync.
+// A crafted file must end in text or a clear error, quickly, never a frozen app. (A regression hangs the run; still visible.)
+test('crafted PDFs (unclosed strings, loops, fan-out, decompression bomb) fail fast instead of freezing the app', async () => {
+  const enc = s => new TextEncoder().encode(s), doc = body => enc('%PDF-1.4\n' + body + '\n%%EOF');
+  const obj = (n, dict, data) => data == null ? `${n} 0 obj\n<<${dict}>>\nendobj\n` : `${n} 0 obj\n<<${dict} /Length ${data.length}>>\nstream\n${data}\nendstream\nendobj\n`;
+  const tree = (content, res = '') => obj(1, '/Type /Pages /Kids [2 0 R]') + obj(2, `/Type /Page /Parent 1 0 R /Contents 3 0 R ${res}`) + obj(3, '', content);
+  const font = map => tree('BT /F 1 Tf (a) Tj ET', '/Resources << /Font << /F 6 0 R >> >>') + obj(6, '/Type /Font /ToUnicode 7 0 R') + obj(7, '', map);
+  const z = deflateSync(Buffer.alloc(200e6));
+  const bomb = Buffer.concat([Buffer.from(`%PDF-1.4\n${obj(1, '/Type /Pages /Kids [2 0 R]')}${obj(2, '/Type /Page /Parent 1 0 R /Contents 3 0 R')}3 0 obj\n<< /Filter /FlateDecode /Length ${z.length} >>\nstream\n`), z, Buffer.from('\nendstream\nendobj\n%%EOF')]);
+  const cases = {
+    'unclosed hex string': doc(tree('BT <414243 Tj ET')),
+    'inline image without EI': doc(tree('BT (a) Tj ET BI /W 1 ID xyz')),
+    'stream without endstream': enc('%PDF-1.4\n1 0 obj\n<< /Length 999999 >>\nstream\nabc\nendobj\n'),
+    'unclosed string in a dictionary': doc('1 0 obj\n<< /Type /Pages /Kids [2 0 R] /Resources << /Font <abc >>\nendobj\n'),
+    'page tree loop': doc(obj(1, '/Type /Pages /Kids [4 0 R]') + obj(4, `/Type /Pages /Parent 1 0 R /Kids [${'4 0 R '.repeat(4)}]`)),
+    'form drawing itself 50×50…': doc(tree('/X Do '.repeat(50), '/Resources << /XObject << /X 5 0 R >> >>') + obj(5, ' /Subtype /Form /Resources << /XObject << /X 5 0 R >> >>', '/X Do '.repeat(50))),
+    '20,000 full-range font maps': doc(font('beginbfrange\n' + '<0000> <ffff> <0041>\n'.repeat(20000) + 'endbfrange')),
+    'font map never closed': doc(font('beginbfchar '.repeat(60000))),
+    '200 MB of zeros, compressed': bomb,
+  };
+  for (const [name, bytes] of Object.entries(cases)) {
+    const t0 = performance.now();
+    await readPdf(bytes).catch(e => assert.match(e.message, /too large or complex/, name));
+    assert.ok(performance.now() - t0 < 3000, `${name}: ${Math.round(performance.now() - t0)} ms`);
+  }
+});
+
+test('a CAS with thousands of holdings is read in linear time', () => {
+  const s = 'DP Name : X ' + 'a '.repeat(50000) + Array.from({ length: 2000 }, (_, i) => `INE00000${String(i).padStart(4, '0')} 2 3 6`).join(' ');
+  const t0 = performance.now();
+  assert.equal(parseCas(s).holdings.length, 2000);
+  assert.ok(performance.now() - t0 < 300, `${Math.round(performance.now() - t0)} ms`);
+});

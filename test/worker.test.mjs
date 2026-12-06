@@ -11,7 +11,7 @@ async function server(env = {}) {
   const DB = d1(), pending = [];
   const ctx = { waitUntil: p => pending.push(p) };
   const call = async (path, { method = 'GET', token, body, headers = {} } = {}) => {
-    const r = await worker.fetch(new Request('https://finance.example' + path, { method, body, redirect: 'manual',
+    const r = await worker.fetch(new Request('https://finance.example' + path, { method, body, redirect: 'manual', duplex: 'half',
       headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...headers } }), { DB, SETUP_CODE: 'code-1234', ...env }, ctx);
     await Promise.all(pending.splice(0));
     return r;
@@ -154,6 +154,17 @@ test('mailbox documents: only the SMS token can post one; sealed like an SMS; at
   const { sealed } = await DB.prepare('SELECT sealed FROM inbox ORDER BY id LIMIT 1').first();
   assert.ok(!sealed.includes(big.slice(0, 50)) && !sealed.includes('s0.pdf') && !sealed.includes('Statement'), 'nothing readable on the server');
   assert.equal((await call('/api/inbox', { method: 'POST', token: inbox, body: JSON.stringify({ text: 'Rs 10 debited', from: 'AX-HDFCBK' }) })).status, 200, 'SMS still arrive');
+});
+
+test('a leaked SMS token can neither stream a huge body without Content-Length nor fill the database with small documents', async () => {
+  const { call, inbox } = await server();
+  const chunked = (path, n) => call(path, { method: 'POST', token: inbox, headers: { 'content-type': 'application/json' },
+    body: new ReadableStream({ start(c) { for (let i = 0; i < n; i++) c.enqueue(new Uint8Array(64e3).fill(65)); c.close(); } }) });
+  assert.equal((await chunked('/api/docs', 40)).status, 413, '2.5 MB with no Content-Length');
+  assert.equal((await chunked('/api/inbox', 1)).status, 413);
+  const tiny = Buffer.from('%PDF-1').toString('base64');
+  for (let i = 0; i < 500; i++) await call('/api/docs', { method: 'POST', token: inbox, body: JSON.stringify({ pdf: tiny }) });
+  assert.equal((await call('/api/docs', { method: 'POST', token: inbox, body: JSON.stringify({ pdf: tiny }) })).status, 429, 'small ones count toward the 500 too');
 });
 
 test('reminders: the server keeps only dates; the day before a listed bill it sends the generic "due tomorrow" notice', async () => {

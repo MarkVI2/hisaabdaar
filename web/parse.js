@@ -232,6 +232,8 @@ export function parseCas(text) {
   const names = {}; // MF: "ABC1 - Example Flexi Cap Fund - Direct Plan ISIN : INF000A01AB1"
   for (const m of s.matchAll(/(?:^|\s)[A-Z0-9]{2,8} - ([^:]{8,160}?)\s*ISIN\s*:\s*(IN[EF][A-Z0-9]{9})/g)) names[m[2]] ??= m[1];
   const hits = [...s.matchAll(ISIN)], out = new Map();
+  // demat accounts, found once (looking back from every holding was quadratic in the PDF's length)
+  const dps = [...s.matchAll(/DP Name\s*:\s*([^:]{1,200}?)\s+(?:DP |BO |CLIENT |Email|$)/gi)].map(d => [d.index, d[1].trim()]);
   hits.forEach((m, k) => {
     const end = Math.min(hits[k + 1]?.index ?? s.length, m.index + 700), win = s.slice(m.index + 12, end);
     const toks = win.split(' '), nums = toks.map(t => (/^[\d,]*\.?\d+$/.test(t) && /\d/.test(t) ? num(t) : null));
@@ -240,7 +242,7 @@ export function parseCas(text) {
       if (!(q > 0 && p > 0)) continue;
       const j = [i + 2, i + 3].find(j => nums[j] > 0 && Math.abs(q * p - nums[j]) <= Math.max(1, nums[j] * 0.002));
       if (j == null) continue;
-      const dp = m.index < mfStart || mfStart < 0 ? s.slice(0, m.index).match(/.*DP Name\s*:\s*([^:]+?)\s+(?:DP |BO |CLIENT |Email|$)/i)?.[1]?.trim() : undefined;
+      const dp = m.index < mfStart || mfStart < 0 ? dps.findLast(([at]) => at < m.index)?.[1] : undefined;
       const words = toks.slice(0, i).join(' ').split('#')[0].replace(/\b(?:equity shares|new equity|with face value)\b.*$/i, '').trim();
       const name = (names[m[0]] ?? (/[a-z]{3}/i.test(words.replace(/\bdirect|regular\b/gi, '')) ? words : m[0])).replace(/\s*\(formerly[^)]*\)/i, '').trim();
       out.set(`${m[0]}|${dp ?? ''}`, { isin: m[0], type: m[0][2] === 'F' ? 'mf' : 's', name, qty: q, price: p, value: nums[j], ...(j === i + 3 ? { invested: nums[i + 2] } : {}), ...(dp ? { dp } : {}) });

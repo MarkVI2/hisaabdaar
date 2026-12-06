@@ -798,7 +798,8 @@ const views = {
     + group('Mailbox', row('clip', 'Gmail', 'Setup', `<ol class="steps"><li>On a computer, open <b>script.google.com</b> → New project → replace the code with this script: <button class="link" data-act="gmailscript">Copy script</button></li>
         <li>Save, pick <code>setup</code> next to Run, and allow access once.</li></ol>
         <p class="mute hint">Every 5 minutes it looks for mail from banks, card issuers, CDSL, NSDL, CAMS and KFintech (and anything you label <code>Hisaabdaar</code>):
-        statements and CAS PDFs come here, alerts are read like SMS. The first run looks back 30 days. The script runs in your own Google account
+        statements and CAS PDFs come here, alerts are read like SMS. It takes only mail that Gmail confirms (DMARC) really comes from those
+        domains, so a look-alike sender is ignored; label such mail yourself if it's genuine. The first run looks back 30 days. The script runs in your own Google account
         and holds your SMS token, which can only add messages. Replacing the token means pasting the script again.</p>`)
       + row('lock', 'Statement passwords', `${pdfPasswords(true).length || 'None'}`, `<form data-form="settings"><label>One per line
         <textarea name="pdfPasswords" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="ABCDE1234F">${esc(s.pdfPasswords || '')}</textarea></label>
@@ -959,7 +960,7 @@ document.addEventListener('click', async e => {
   else if (d.act === 'csv') {
     // a text cell starting with = + - @ would run as a formula in a spreadsheet (payee names come from SMS anyone can send)
     const q = v => `"${String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
-    const rows = list().map(t => [t.date, label(t.acct), t.dir === 'dr' ? 'Debit' : 'Credit', t.amt.toFixed(2), q(t.desc), q(nice(t.c)), q(t.note), q(t.raw)].join(','));
+    const rows = list().map(t => [t.date, q(label(t.acct)), t.dir === 'dr' ? 'Debit' : 'Credit', t.amt.toFixed(2), q(t.desc), q(nice(t.c)), q(t.note), q(t.raw)].join(','));
     download(`hisaabdaar-${shownDay}.csv`, ['Date,Account,Type,Amount,Payee,Category,Note,Bank text', ...rows].join('\r\n'), 'text/csv');
   }
 });
@@ -1160,12 +1161,24 @@ const SENDERS = ['hdfcbank.net', 'hdfcbank.com', 'icicibank.com', 'sc.com', 'sbi
   'idfcfirstbank.com', 'yesbank.in', 'indusind.com', 'bankofbaroda.co.in', 'pnb.co.in', 'unionbankofindia.bank', 'aubank.in', 'federalbank.co.in',
   'getonecard.app', 'americanexpress.com', 'cdslstatement.com', 'cdslindia.com', 'nsdl.co.in', 'nsdl.com', 'camsonline.com', 'kfintech.com', 'mfcentral.com'];
 function setup() { ScriptApp.newTrigger('check').timeBased().everyMinutes(5).create(); check(); }
+// Anyone can put "icicibank.com" in a display name or register a look-alike domain. Mail counts only when Gmail's own check
+// (DMARC, in the first Authentication-Results header: Gmail adds it on top) passed for a domain in SENDERS, or you labelled it.
+function trusted(m, labelled) {
+  if (labelled) return true;
+  const addr = (m.getFrom().match(/<([^<>]+)>\\s*$/) || [0, m.getFrom()])[1].trim().toLowerCase(), dom = addr.split('@').pop();
+  if (!SENDERS.some(d => dom === d || dom.endsWith('.' + d))) return false;
+  const raw = m.getRawContent(), head = raw.slice(0, Math.max(0, raw.search(/\\r?\\n\\r?\\n/))).replace(/\\r?\\n[ \\t]+/g, ' ');
+  const auth = (head.match(/^Authentication-Results:[ \\t]*(.*)$/im) || [])[1] || '';
+  return /^mx\\.google\\.com;/i.test(auth) && auth.split(';').some(p => /\\bdmarc=pass\\b/i.test(p) && p.trim().split(/\\s+/).indexOf('header.from=' + dom) >= 0);
+}
 function check() {
   const props = PropertiesService.getScriptProperties(), done = JSON.parse(props.getProperty('done') || '[]');
   const days = props.getProperty('caughtUp') ? 3 : 30, after = Date.now() - days * 864e5;
   for (const thread of GmailApp.search('newer_than:' + days + 'd (from:(' + SENDERS.join(' OR ') + ') OR label:Hisaabdaar)', 0, 100)) {
+    const labelled = thread.getLabels().some(l => l.getName() === 'Hisaabdaar');
     for (const m of thread.getMessages()) {
       if (done.includes(m.getId()) || m.getDate().getTime() < after) continue;
+      if (!trusted(m, labelled)) { done.push(m.getId()); continue; }
       const pdfs = m.getAttachments().filter(a => /pdf/i.test(a.getContentType()) || /\\.pdf$/i.test(a.getName()));
       for (const a of pdfs) if (a.getSize() < 1e6 && !send('/docs', { name: a.getName(), from: m.getFrom(), subject: m.getSubject(), pdf: Utilities.base64Encode(a.getBytes()) })) return;
       const text = m.getPlainBody().replace(/\\s+/g, ' ').trim().slice(0, 600);

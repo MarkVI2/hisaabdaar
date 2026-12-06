@@ -167,7 +167,7 @@ test('export: every transaction as CSV; a payee that looks like a formula is kep
   try { await tap({ act: 'csv' }); } finally { URL.createObjectURL = orig; }
   const csv = await blob.text();
   assert.equal(csv.split('\r\n')[0], 'Date,Account,Type,Amount,Payee,Category,Note,Bank text');
-  assert.ok(csv.includes(`${today},ICICI ••321,Debit,99.50,"'=HYPERLINK(""x"")"`), csv);
+  assert.ok(csv.includes(`${today},"ICICI ••321",Debit,99.50,"'=HYPERLINK(""x"")"`), csv);
   assert.ok(csv.includes('"say ""hi"""'));
   assert.equal(csv.split('\r\n').length, 3);
 });
@@ -215,12 +215,21 @@ test('mailbox: the copied Apps Script sends finance mail once: PDFs as documents
   const posts = [], props = {}, queries = [];
   let code = 200;
   const pdf = { getContentType: () => 'application/pdf', getName: () => 'CAS.pdf', getSize: () => 2000, getBytes: () => [37, 80, 68, 70] };
-  const mail = (id, ago, body, atts = []) => ({ getId: () => id, getDate: () => new Date(Date.now() - ago), getPlainBody: () => body,
-    getFrom: () => 'Bank <alerts@hdfcbank.net>', getSubject: () => 'Subject ' + id, getAttachments: () => atts });
+  // Gmail puts its own Authentication-Results on top; anything a sender wrote comes below it
+  const gmailAuth = dom => `Authentication-Results: mx.google.com;\r\n       dkim=pass header.i=@${dom};\r\n       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=${dom}\r\n`;
+  const mail = (id, ago, body, atts = [], from = 'Bank <alerts@hdfcbank.net>', head = gmailAuth('hdfcbank.net')) => ({ getId: () => id, getDate: () => new Date(Date.now() - ago),
+    getPlainBody: () => body, getFrom: () => from, getSubject: () => 'Subject ' + id, getAttachments: () => atts, getRawContent: () => `Received: x\r\n${head}From: ${from}\r\n\r\n${body}` });
   const box = [mail('a', 60e3, 'Dear Customer,\n\n Rs.500.00 has been debited ' + 'x'.repeat(900)), mail('b', 120e3, 'Your CAS is attached', [pdf]),
-    mail('c', 3e5, 'Get a pre-approved loan today!'), mail('old', 40 * 864e5, 'Rs 1 debited')];
+    mail('c', 3e5, 'Get a pre-approved loan today!'), mail('old', 40 * 864e5, 'Rs 1 debited'),
+    // spoofs: a bank's name or domain shown, but Gmail's DMARC check didn't pass for it
+    mail('s1', 1e3, 'Rs 9,999 debited', [pdf], 'icicibank.com <alerts@evil.example>', gmailAuth('evil.example')),
+    mail('s2', 1e3, 'Rs 9,999 debited', [pdf], 'HDFC <alerts@hdfcbank.net.evil.example>', gmailAuth('hdfcbank.net.evil.example')),
+    mail('s3', 1e3, 'Rs 9,999 debited', [pdf], 'HDFC <alerts@hdfcbank.net>', 'Authentication-Results: mx.google.com; dmarc=fail (p=REJECT) header.from=hdfcbank.net\r\n'),
+    mail('s4', 1e3, 'Rs 9,999 debited', [pdf], 'HDFC <alerts@hdfcbank.net>', 'Authentication-Results: mx.google.com; dmarc=none header.from=hdfcbank.net\r\n' + gmailAuth('hdfcbank.net')),
+    mail('s5', 1e3, 'Rs 9,999 debited', [pdf], 'HDFC <alerts@hdfcbank.net>', 'X-Note: no authentication results\r\n')];
+  const mine = [mail('L', 2e3, 'Rs 42 debited at my local bank', [], 'Co-op Bank <alerts@tinybank.example>', '')]; // you labelled it Hisaabdaar
   const fakes = {
-    GmailApp: { search: q => (queries.push(q), [{ getMessages: () => box }]) },
+    GmailApp: { search: q => (queries.push(q), [{ getMessages: () => box, getLabels: () => [] }, { getMessages: () => mine, getLabels: () => [{ getName: () => 'Hisaabdaar' }] }]) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k], setProperty: (k, v) => (props[k] = v) }) },
     UrlFetchApp: { fetch: (url, o) => { if (code === 200) posts.push([url, o.headers.Authorization, JSON.parse(o.payload)]); return { getResponseCode: () => code, getContentText: () => '' }; } },
     Utilities: { base64Encode: b => Buffer.from(b).toString('base64') },
@@ -230,7 +239,9 @@ test('mailbox: the copied Apps Script sends finance mail once: PDFs as documents
   run('setup');
   assert.equal(props.every, 5);
   assert.match(queries[0], /^newer_than:30d \(from:\(hdfcbank\.net OR .*cdslstatement\.com.* OR kfintech\.com.*\) OR label:Hisaabdaar\)$/, 'first run: the last 30 days');
-  assert.deepEqual(posts.map(([u, a]) => [u, a]), [['https://finance.test/api/inbox', 'Bearer tok'], ['https://finance.test/api/docs', 'Bearer tok']], 'an alert and a PDF; no marketing, nothing too old');
+  assert.deepEqual(posts.map(([u, a, b]) => [u, a, b.from]), [['https://finance.test/api/inbox', 'Bearer tok', 'Bank <alerts@hdfcbank.net>'], ['https://finance.test/api/docs', 'Bearer tok', 'Bank <alerts@hdfcbank.net>'],
+    ['https://finance.test/api/inbox', 'Bearer tok', 'Co-op Bank <alerts@tinybank.example>']], 'an alert, a PDF and the mail you labelled; no marketing, nothing too old, no spoofed sender');
+  posts.splice(2, 1);
   assert.ok(posts[0][2].text.startsWith('Dear Customer, Rs.500.00 has been debited') && posts[0][2].text.length === 600);
   assert.deepEqual(posts[1][2], { name: 'CAS.pdf', from: 'Bank <alerts@hdfcbank.net>', subject: 'Subject b', pdf: 'JVBERg==' });
   run('check');

@@ -4,10 +4,14 @@
 // ponytail: text comes out in drawing order, one line per positioning step; callers match loosely on whitespace.
 
 const latin1 = b => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return s; };
+// PDFs arrive from strangers too (any mail can claim to be from a bank), so reading one has hard limits: a crafted file
+// must fail with a message, never freeze or exhaust the app. LIMIT: decompressed bytes and parsing steps per PDF.
+const LIMIT = { bytes: 64e6, steps: 5e6 }, tooBig = () => new Error("This PDF is too large or complex to read");
 // Some writers leave bytes after the compressed data; keep what came out before the error.
-async function inflate(b) {
+async function inflate(b, room) {
   const r = new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate')).getReader(), parts = [];
-  try { for (let c; !(c = await r.read()).done;) parts.push(c.value); } catch {}
+  try { for (let c; !(c = await r.read()).done;) { if ((room.bytes -= c.value.length) < 0) { r.cancel(); throw tooBig(); } parts.push(c.value); } }
+  catch (e) { if (room.bytes < 0) throw e; }
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   parts.reduce((i, p) => (out.set(p, i), i + p.length), 0);
   return out;
@@ -21,7 +25,7 @@ function get(dict, key) {
   if (dict.startsWith('<<', i)) {
     for (let j = i, d = 0; j < dict.length; j++) { // strings skipped whole: "<…CAFE>>>" ends a hex string, then the dict
       if (dict.startsWith('<<', j)) { d++; j++; } else if (dict.startsWith('>>', j)) { if (!--d) return dict.slice(i + 2, j); j++; }
-      else if (dict[j] === '<' || dict[j] === '(') j = pdfString(dict, j)[1] - 1;
+      else if (dict[j] === '<' || dict[j] === '(') j = Math.max(j, pdfString(dict, j)[1] - 1);
     }
   }
   if (dict[i] === '[') return dict.slice(i + 1, dict.indexOf(']', i));
@@ -29,7 +33,7 @@ function get(dict, key) {
 }
 // A PDF string at s[i], "(text with \\escapes)" or "<hex>": [its bytes as a latin1 string, the index just after it]
 function pdfString(s, i) {
-  if (s[i] === '<') { const e = s.indexOf('>', i), h = s.slice(i + 1, e).replace(/\s/g, ''); return [(h.length % 2 ? h + '0' : h).replace(/../g, x => String.fromCharCode(parseInt(x, 16))), e + 1]; }
+  if (s[i] === '<') { const e = s.indexOf('>', i) < 0 ? s.length : s.indexOf('>', i), h = s.slice(i + 1, e).replace(/\s/g, ''); return [(h.length % 2 ? h + '0' : h).replace(/../g, x => String.fromCharCode(parseInt(x, 16))), e + 1]; }
   let depth = 1, r = '';
   for (i++; i < s.length && depth; i++) {
     const c = s[i];
@@ -126,7 +130,7 @@ const named = d => Object.fromEntries([...String(d ?? '').matchAll(/\/([^\s/<>[\
 
 // passwords: tried in order (no password first); a locked PDF none of them opens throws an error saying so.
 export async function readPdf(bytes, passwords = []) {
-  const src = latin1(bytes);
+  const src = latin1(bytes), room = { ...LIMIT }, step = (n = 1) => { if ((room.steps -= n) < 0) throw tooBig(); };
   if (!src.startsWith('%PDF')) throw new Error("That file isn't a PDF");
   const objs = {};
   const re = /(\d+)\s+(\d+)\s+obj\b/g;
@@ -137,7 +141,8 @@ export async function readPdf(bytes, passwords = []) {
     if (src[d0] === '\r') d0++;
     if (src[d0] === '\n') d0++;
     const dict = src.slice(at, s), len = +(dict.match(/\/Length\s+(\d+)(?!\s+\d+\s+R)/)?.[1] ?? -1);
-    const e = len >= 0 && /^\s*endstream/.test(src.slice(d0 + len, d0 + len + 12)) ? d0 + len : src.indexOf('endstream', d0);
+    let e = len >= 0 && /^\s*endstream/.test(src.slice(d0 + len, d0 + len + 12)) ? d0 + len : src.indexOf('endstream', d0);
+    if (e < 0) e = end < 0 ? src.length : end;
     objs[n] = { dict, gen, raw: bytes.subarray(d0, e) };
     re.lastIndex = e;
   }
@@ -156,7 +161,7 @@ export async function readPdf(bytes, passwords = []) {
     if (!o?.raw) return '';
     if (o.text == null) {
       const raw = unlock && !/\/Type\s*\/XRef/.test(o.dict) ? await unlock(+n, o.gen, o.raw) : o.raw;
-      o.text = /FlateDecode/.test(o.dict) ? latin1(await inflate(raw)) : /\/Filter/.test(o.dict) ? '' : latin1(raw);
+      o.text = /FlateDecode/.test(o.dict) ? latin1(await inflate(raw, room)) : /\/Filter/.test(o.dict) ? '' : latin1(raw);
     }
     return o.text;
   };
@@ -174,11 +179,13 @@ export async function readPdf(bytes, passwords = []) {
     const u = h => String.fromCharCode(...(h.match(/.{1,4}/g) ?? []).map(x => parseInt(x, 16)));
     if (cm) {
       const s = await data(cm);
-      for (const b of s.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) for (const [, k, v] of b[1].matchAll(/<([\da-f]+)>\s*<([\da-f]*)>/gi)) map[parseInt(k, 16)] = u(v);
-      for (const b of s.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
-        for (const [, a, z, v] of b[1].matchAll(/<([\da-f]+)>\s*<([\da-f]+)>\s*(<[\da-f]*>|\[[^\]]*\])/gi)) {
+      const blocks = w => s.split('begin' + w).slice(1).map(b => b.split('end' + w)[0]);
+      for (const b of blocks('bfchar')) for (const [, k, v] of b.matchAll(/<([\da-f]+)>\s*<([\da-f]*)>/gi)) { step(); map[parseInt(k, 16)] = u(v); }
+      for (const b of blocks('bfrange')) {
+        for (const [, a, z, v] of b.matchAll(/<([\da-f]+)>\s*<([\da-f]+)>\s*(<[\da-f]*>|\[[^\]]*\])/gi)) {
           const lo = parseInt(a, 16), list = v.startsWith('[') && [...v.matchAll(/<([\da-f]*)>/gi)].map(x => x[1]);
           for (let c = lo; c <= parseInt(z, 16) && c - lo < 65536; c++) {
+            step();
             if (list) map[c] = u(list[c - lo] ?? '');
             else { const t = u(v.slice(1, -1)); map[c] = t.slice(0, -1) + String.fromCharCode(t.charCodeAt(t.length - 1) + c - lo); }
           }
@@ -202,6 +209,7 @@ export async function readPdf(bytes, passwords = []) {
     let out = '', f = null, lastY = null;
     const stack = [], at = { i: 0 }, s = content;
     while (at.i < s.length) {
+      step();
       const c = s[at.i];
       if (/\s/.test(c)) { at.i++; continue; }
       if (c === '%') { const e = s.indexOf('\n', at.i); at.i = e < 0 ? s.length : e; continue; }
@@ -213,7 +221,7 @@ export async function readPdf(bytes, passwords = []) {
       at.i += tok.length;
       if (tok[0] === '/' || /^[+-]?[\d.]+$/.test(tok)) { stack.push(tok[0] === '/' ? tok.slice(1) : +tok); continue; }
       const nl = () => { if (out && !out.endsWith('\n')) out += '\n'; };
-      if (tok === 'BI') { at.i = s.indexOf('EI', s.indexOf('ID', at.i)) + 2; } // inline image: skip its bytes
+      if (tok === 'BI') { const e = s.indexOf('EI', s.indexOf('ID', at.i)); at.i = e < at.i ? s.length : e + 2; } // inline image: skip its bytes
       else if (tok === 'BT') { nl(); lastY = null; }
       else if (tok === 'Tf') f = fontRefs[stack.at(-2)] ? await font(fontRefs[stack.at(-2)]) : null;
       else if (tok === 'Td' || tok === 'TD') { if (stack.at(-1) !== 0) nl(); else out += ' '; }
@@ -232,7 +240,9 @@ export async function readPdf(bytes, passwords = []) {
 
   // Pages in reading order: walk the page tree from its root.
   const root = Object.keys(objs).find(n => /\/Type\s*\/Pages\b/.test(objs[n].dict) && !/\/Parent\b/.test(objs[n].dict));
-  const pages = [], walk = (n, res, d = 0) => {
+  const pages = [], seen = new Set(), walk = (n, res, d = 0) => {
+    if (seen.has(n)) return; // a node listed twice, or a loop: once is enough
+    seen.add(n); step();
     const dict = objs[n]?.dict ?? '';
     const r = get(dict, 'Resources') ? dictOf(get(dict, 'Resources')) : res;
     if (/\/Type\s*\/Pages\b/.test(dict) && d < 32) for (const k of refs(get(dict, 'Kids'))) walk(k, r, d + 1);

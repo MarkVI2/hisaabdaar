@@ -494,7 +494,7 @@ test('a crafted SMS cannot freeze the parser (it runs on every launch, on every 
 });
 
 test('a payee named after an Object property ("constructor") is an ordinary payee', () => {
-  const t = parseSms('ICICI Bank Acct XX511 credited with Rs 5000.00 on 01-Dec-26; from constructor. UPI:123456789012', '');
+  const t = parseSms('ICICI Bank Acct XX321 credited with Rs 5000.00 on 01-Dec-26; from constructor. UPI:123456789012', '');
   assert.equal(t.desc, 'constructor');
   assert.equal(enrich({ [t.id]: t }, DEFAULTS, {})[0].c, 'Income:Other');
 });
