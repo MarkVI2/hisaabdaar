@@ -37,13 +37,44 @@ The demo and screenshots use made-up data. The screenshots follow your GitHub th
 - **Reminders** when a payment needs a category, your SIP account is low, or something is due tomorrow.
 - **CSV export** of every transaction.
 
-## Hisaabdaar and Fold
+## Competitors
 
-The closest app to this one is [Fold](https://fold.money/), a commercial Indian money app with a free plan and a paid one. It is polished, and it connects to your banks for you through the Account Aggregator network, which a self-hosted app can't join. Hisaabdaar takes a little setup instead (an SMS Shortcut, a Gmail script, statements), and in return:
+Apps and projects that do a similar job, as of December 2026. Details come from their websites, app listings, repositories and reviews; check before relying on them.
 
-- **It's open source** (MIT). You can read every line that handles your money, and change it.
-- **You host it yourself**, on your own free Cloudflare account. There is no company in the middle, no subscription, and nothing to shut down.
-- **Only your devices can read your data.** It is encrypted with your passphrase before it leaves your phone; the server stores ciphertext it can't open.
+| | Open source | Where your data lives | How transactions get in | Made for India | Price |
+|---|---|---|---|---|---|
+| **Hisaabdaar** (this repo) | Yes (MIT) | Your own Cloudflare account, encrypted on your device | Bank SMS (iPhone Shortcut), alert emails, statements, Zerodha Kite, CAS | Yes | Free |
+| [Fold](https://fold.money/) | No | Fold's servers | Banks connected through Account Aggregator, card emails | Yes | Free plan; Fold Plus is paid |
+| [INDmoney](https://www.indmoney.com/) | No | INDmoney's servers | Banks connected through Account Aggregator | Yes | Free tracking (also an investing app) |
+| [CRED Money](https://cred.club/) | No | CRED's servers | Banks connected through Account Aggregator | Yes | Part of the CRED app |
+| [axio](https://play.google.com/store/apps/details?id=com.daamitt.walnut.app) (formerly Walnut) | No | axio's Android app | Bank SMS | Yes | Free tracking |
+| [PennyWise AI](https://github.com/sarim2000/pennywiseai-tracker) | Yes (AGPL-3.0) | On your Android phone | Bank SMS | Yes | Free |
+| [Cashiro](https://github.com/ritesh-kanwar/Cashiro) | Yes (AGPL-3.0) | On your Android phone | Bank SMS, PDF statements | Yes | Free |
+| [FinOS](https://github.com/chinnidiwakar/FinOS) | Code public, no license | Your own server | SMS, emails, statements | Yes | Free |
+| [hisaab](https://github.com/rithask/hisaab) | Code public, no license | Your own server | Alert emails, SMS, statements | Yes | Free |
+| [Expense Manager](https://github.com/medhruv7/Expense-Manager) | Code public, no license | Your own server | SMS, Gmail alerts | Yes | Free |
+| [expense-analyser](https://github.com/juneja-varun/expense-analyser) | Yes (AGPL-3.0) | Your own server | Bank and card statements | Yes | Free |
+| [Actual Budget](https://github.com/actualbudget/actual) | Yes (MIT) | Your device, synced through your own server | Entered or imported; bank sync outside India | No | Free |
+| [Firefly III](https://github.com/firefly-iii/firefly-iii) | Yes (AGPL-3.0) | Your own server | Entered or imported | No | Free |
+| [Sure](https://github.com/we-promise/sure) (continues the archived Maybe Finance) | Yes (AGPL-3.0) | Your own server | Entered or imported | No | Free |
+
+"Code public, no license" means anyone can read the code, but without a license nobody has the right to reuse or change it.
+
+**Pros of Hisaabdaar**
+
+- **Open source:** you can read every line that handles your money, and change it.
+- **Self-hosted:** no company in the middle, no subscription, nothing that can shut down.
+- **Private by design:** your server stores only ciphertext it can't open.
+- **Works on iPhone:** iOS lets no app read your SMS, so the Android SMS trackers above can't run there. An iPhone Shortcut sends each bank SMS to your server instead.
+- **More than SMS:** alert emails, password-protected statements and CAS PDFs, Kite holdings, card bills, recurring payments.
+- **A daily spending allowance** set from your own budget rules.
+
+**Cons of Hisaabdaar**
+
+- **Setup takes about 30 minutes:** an SMS Shortcut, a Gmail script, statements. Fold, INDmoney and CRED Money connect to your banks for you.
+- **No bank connection through Account Aggregator:** only registered companies can join that network.
+- **No credit score, bill payments or AI chat.**
+- **No app-store app:** it runs in the browser, so there are no home-screen widgets.
 
 ## Setup
 
