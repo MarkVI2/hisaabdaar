@@ -136,13 +136,25 @@ async function makePhrase() {
   const words = await newPhrase(), rk = await C.lockKeys(words.join(' '), 'recovery');
   await api('/recovery', { method: 'PUT', body: JSON.stringify({ hash: await C.sha256(rk.token), wrap: await rk.wrap(S.bits) }) });
   change(doc => (doc.settings = { ...doc.settings, recoveryAt: Date.now(), updatedAt: Date.now() }));
-  S.sheet = { mode: 'html', html: `<p class="q" style="margin-top:0">Your recovery phrase</p>
+  S.sheet = { mode: 'html', words, html: `<p class="q" style="margin-top:0">Your recovery phrase</p>
     <p class="mute">Write these 14 words on paper, in this order, and keep it somewhere safe. If you forget your passphrase, they let you set a new one.
     Anyone who has them can open your data, and they are not shown again. A new phrase replaces this one.</p>
     <ol class="phrase">${words.map(w => `<li>${w}</li>`).join('')}</ol>
+    <button class="btn ghost" data-act="phrasetxt" style="width:100%">Download as a text file</button>
+    <p class="mute hint">Keep the file offline (a USB drive, or print it and delete it), not in email or a cloud folder: anyone with it can open your data.</p>
     <button class="btn" data-act="sheetclose" style="width:100%">I've written them down</button>` };
   renderSheet();
 }
+// The phrase as a .txt file, from the sheet that shows it (the words are dropped when it closes).
+const phraseFile = words => `Hisaabdaar recovery phrase
+Made on ${day(localDate(), { day: 'numeric', month: 'long', year: 'numeric' })}
+
+${words.map((w, i) => `${String(i + 1).padStart(2)}. ${w}`).join('\n')}
+
+Forgot your passphrase? On the unlock screen tap "Forgot your passphrase?", enter these 14 words in this order, then choose a new passphrase.
+Anyone who has these words can open your data. Keep this file offline, not in email or a cloud folder.
+A newer recovery phrase replaces this one.
+`;
 // Forgot the passphrase: the phrase opens the server's wrapped copy of the vault bits; a new passphrase then wraps them too.
 // The vault key itself doesn't change, so other devices and Face ID / Touch ID keep working.
 async function recover(phrase, pass, confirm) {
@@ -950,6 +962,7 @@ document.addEventListener('click', async e => {
   else if (d.act === 'bio') bioSetup().catch(err => status(err.name === 'NotAllowedError' ? 'Cancelled' : err.message));
   else if (d.act === 'biooff') { await kv.set('bio', (S.bio = null)); render(); status('Turned off. You can also delete the "Hisaabdaar" passkey in the Passwords app.'); }
   else if (d.act === 'phrase') makePhrase().catch(err => status(err.message));
+  else if (d.act === 'phrasetxt' && S.sheet?.words) download('hisaabdaar-recovery-phrase.txt', phraseFile(S.sheet.words), 'text/plain');
   else if (d.act === 'recoverform') { app.innerHTML = recoverForm(); status(''); }
   else if (d.act === 'relock') location.reload();
   else if (d.act === 'biounlock') bioUnlock().catch(err => status(err.name === 'NotAllowedError' ? 'Cancelled. Use your passphrase.' : err.message));

@@ -634,6 +634,18 @@ test('3 wrong passphrases lock this device; the 14-word recovery phrase sets a n
     const words = [...sheet().matchAll(/<li>([a-z]+)<\/li>/g)].map(m => m[1]);
     assert.equal(words.length, 14, 'a new vault shows its recovery phrase straight away');
     assert.ok(S.doc.settings.recoveryAt);
+    let blob, name;
+    const make = URL.createObjectURL, el0 = document.createElement;
+    URL.createObjectURL = b => ((blob = b), 'blob:x');
+    document.createElement = () => ({ click() { name = this.download; } });
+    try { await tap({ act: 'phrasetxt' }, true); } finally { URL.createObjectURL = make; document.createElement = el0; }
+    const txt = await blob.text();
+    assert.equal(name, 'hisaabdaar-recovery-phrase.txt');
+    assert.deepEqual([...txt.matchAll(/^\s*(\d+)\. ([a-z]+)$/gm)].map(m => [+m[1], m[2]]), words.map((w, i) => [i + 1, w]), 'all 14 words, numbered, in order');
+    assert.match(txt, /Forgot your passphrase\?/);
+    const shown = S.sheet; await tap({ act: 'sheetclose' }, true); await tap({ act: 'phrasetxt' }, true);
+    assert.ok(shown.words && !S.sheet, 'once the sheet is closed there are no words to download');
+    S.sheet = shown;
     const otherDevice = new Map(idb); // a second device's copy, made before the passphrase changes
 
     await tap({ act: 'lock' }); await settle(); reset();

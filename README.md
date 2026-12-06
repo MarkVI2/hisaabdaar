@@ -99,7 +99,7 @@ Refer to the step-by-step [setup guide](SETUP.md).
 - Your passphrase makes the encryption key (PBKDF2, AES-256-GCM). The key stays on your devices; your server sees only encrypted data.
 - The app auto-locks, and can unlock with Face ID, Touch ID or Windows Hello.
 - After 3 wrong passphrases, the device and the network address wait 15 minutes (then 30, 60 … up to one day).
-- A **recovery phrase** of 14 random words lets you set a new passphrase if you forget yours. The app shows it when you create the vault; make a new one in Settings → Data & security → Recovery phrase.
+- A **recovery phrase** of 14 random words lets you set a new passphrase if you forget yours. The app shows it when you create the vault, and you can download it as a .txt file; make a new one in Settings → Data & security → Recovery phrase.
 - Without the passphrase and the recovery phrase, nobody can open your data. Write the recovery phrase on paper and keep it safe.
 
 ## Development
