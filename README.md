@@ -37,6 +37,14 @@ The demo and screenshots use made-up data. The screenshots follow your GitHub th
 - **Reminders** when a payment needs a category, your SIP account is low, or something is due tomorrow.
 - **CSV export** of every transaction.
 
+## Hisaabdaar and Fold
+
+The closest app to this one is [Fold](https://fold.money/), a commercial Indian money app with a free plan and a paid one. It is polished, and it connects to your banks for you through the Account Aggregator network, which a self-hosted app can't join. Hisaabdaar takes a little setup instead (an SMS Shortcut, a Gmail script, statements), and in return:
+
+- **It's open source** (MIT). You can read every line that handles your money, and change it.
+- **You host it yourself**, on your own free Cloudflare account. There is no company in the middle, no subscription, and nothing to shut down.
+- **Only your devices can read your data.** It is encrypted with your passphrase before it leaves your phone; the server stores ciphertext it can't open.
+
 ## Setup
 
 Refer to the step-by-step [setup guide](SETUP.md).
