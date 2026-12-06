@@ -115,6 +115,11 @@ async function classifyCheck(env, msg) {
   if (isNoise(msg.text) || parseCardBill(msg.text, msg.from)) return; // a card bill is shown on Today, never asked about
   const t = parseSms(msg.text, msg.from);
   if (!t) return notify(env, 'unread');
+  if (t.ref) { // the SMS and the email of one payment carry the same UPI reference: ask about it once (salted hashes only)
+    const r = await knownHash(await salt(env.DB), 'ref:' + t.ref), seen = (await kvGet(env.DB, 'refs')) || [];
+    if (seen.includes(r)) return;
+    await kvSet(env.DB, 'refs', [...seen, r].slice(-200));
+  }
   const h = await knownHash(await salt(env.DB), merchantKey(t.desc));
   if (((await kvGet(env.DB, 'ask')) || []).includes(h)) return notify(env, 'classify'); // a friend: each payment, in or out, needs its purpose
   if (t.dir !== 'dr' || categorise(t, DEFAULT_RULES) !== 'Other') return;

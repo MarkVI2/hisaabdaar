@@ -167,6 +167,15 @@ test('a leaked SMS token can neither stream a huge body without Content-Length n
   assert.equal((await call('/api/docs', { method: 'POST', token: inbox, body: JSON.stringify({ pdf: tiny }) })).status, 429, 'small ones count toward the 500 too');
 });
 
+test('one payment, by SMS and by email: one "payment to sort" notice, not two', async () => {
+  const { call, DB, inbox } = await server();
+  const post = (text, from) => call('/api/inbox', { method: 'POST', token: inbox, body: JSON.stringify({ text, from }) });
+  await post('Your a/c XX4567 is debited for Rs. 250.00 on 01-12-2026 17:54 and credited to a/c XX0091 (UPI Ref no 600000000011).Plz call 18002586465 if not done by you.', 'VM-SCBANK');
+  await post('Dear Valued Customer, Your UPI payment has been successfully credited to the beneficiary bank account. UPI Ref. No. : 600000000011 From VPA : john.doe@oksbi Payer Name: MR JOHN DOE To VPA : shop@pty Payee Name: SOME SHOP Currency: INR Amount: 250.00 Transaction Date: 01/12/2026 17:54:10 Transaction Status: COMPLETED Transaction Type: DR', 'Standard Chartered <upi@sc.com>');
+  assert.deepEqual(JSON.parse((await DB.prepare("SELECT v FROM kv WHERE k = 'notice'").first()).v), { kind: 'classify', n: 1 });
+  assert.ok(!JSON.stringify(await DB.prepare("SELECT v FROM kv WHERE k = 'refs'").first()).includes('600000000011'), 'only a salted hash of the reference');
+});
+
 test('reminders: the server keeps only dates; the day before a listed bill it sends the generic "due tomorrow" notice', async () => {
   const { call, DB, auth, inbox } = await server();
   for (const text of ['Your HDFC Bank Credit Card XX1234 statement is generated. Total due: Rs.5,432.10, Min due: Rs.272.00, Due date: 05-01-2027.',

@@ -504,3 +504,32 @@ test('an SMS from an ordinary phone number is never a transaction (banks send fr
   for (const from of ['+91 98765 43210', '+919876543210', '09876543210']) assert.equal(parseSms(text, from), null, from);
   assert.ok(parseSms(text, 'AD-ICICIB') && parseSms(text, ''), 'a bank header, or no sender (pasted by hand), still parses');
 });
+
+// Standard Chartered's UPI alert email, as the mailbox script sends it (first 600 characters, spaces collapsed). Fake data.
+const scMail = ({ ref, payee, to, amt, date = '01/12/2026 17:54:10', type = 'DR', status = 'COMPLETED', payer = 'MR JOHN DOE', from = 'john.doe@oksbi' }) =>
+  `Alerts December 1, 2026, 05:54 PM <http://www.sc.com/in> Dear Valued Customer, Your UPI payment has been successfully credited to the beneficiary bank account. UPI Ref. No. : ${ref} From VPA : ${from} Payer Name: ${payer} To VPA : ${to} Payee Name: ${payee} Currency: INR Amount: ${amt} Remarks: UPI Transaction Date: ${date} Transaction Status: ${status} Transaction Type: ${type} Reason for Failure : NA For additional assistance kindly email us through our online banking channel (Please use the Reference Number mentioned above in y`.slice(0, 600);
+
+test('SC UPI alert email: read from its fields; the same payment by SMS and by email is one transaction, either order', () => {
+  const mail = scMail({ ref: '600000000011', payee: 'Go Grab', to: 'paytm.d000000000@pty', amt: '250.00' });
+  const e = parseSms(mail, 'Standard Chartered <upi@sc.com>');
+  assert.deepEqual([e.acct, e.dir, e.amt, e.date, e.desc, e.ref, e.src, e.raw], ['SC-?', 'dr', 250, '2026-12-01', 'Go Grab', '600000000011', 'email', 'UPI/600000000011/Go Grab/paytm.d000000000@pty']);
+  assert.equal(resolveAcct(e.acct, ['SC-4567', 'ICICI-321', 'SC-CARD1111'], true), 'SC-4567', 'no account in the email: your only SC account');
+  assert.equal(resolveAcct(e.acct, ['SC-4567', 'SC-9999'], true), 'SC-?', 'two SC accounts: not guessed');
+  const sms = parseSms(SC_REAL[0][0], ''); // the same 250, by SMS: "credited to a/c XX0091 (UPI Ref no 600000000011)"
+  const a = {};
+  assert.deepEqual([addTxn(a, sms), addTxn(a, { ...e, acct: 'SC-4567' })], [true, false], 'SMS first: the email adds nothing');
+  assert.deepEqual(Object.values(a).map(t => [t.src, t.desc]), [['sms', 'Go Grab']], "…but names the payee the SMS didn't");
+  const b = {};
+  assert.deepEqual([addTxn(b, { ...e, acct: 'SC-4567' }), addTxn(b, sms)], [true, false], 'email first: the SMS adds nothing');
+  // your own UPI ID is in every email: a payment to a shop must not read as a self-transfer, one to yourself must
+  const s = { ...DEFAULTS, selfMatch: 'john.?doe' };
+  const self = parseSms(scMail({ ref: '600000000013', payee: 'MR JOHN DOE', to: 'john.doe@okicici', amt: '1,770.00', date: '04/12/2026 19:59:23' }), '<upi@sc.com>');
+  const L = enrich(Object.fromEntries([{ ...e, acct: 'SC-4567' }, { ...self, acct: 'SC-4567' }].map(t => [t.id, t])), s);
+  assert.deepEqual(L.map(t => [t.desc, t.amt, t.c]), [['MR JOHN DOE', 1770, 'Transfer'], ['Go Grab', 250, 'Food']]);
+  // money in, and payments that didn't go through
+  const inn = parseSms(scMail({ ref: '600000000014', payee: 'MR JOHN DOE', to: 'john.doe@oksbi', from: 'jane@okaxis', payer: 'JANE ROE', amt: '500.00', type: 'CR' }), '<upi@sc.com>');
+  assert.deepEqual([inn.dir, inn.desc], ['cr', 'JANE ROE']);
+  const failed = scMail({ ref: '600000000015', payee: 'Go Grab', to: 'x@pty', amt: '80.00', status: 'FAILED' });
+  assert.equal(parseSms(failed, '<upi@sc.com>'), null);
+  assert.equal(isNoise(failed), true, 'a failed payment is dropped, not listed as unrecognised');
+});

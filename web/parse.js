@@ -63,7 +63,7 @@ export const cleanDesc = s => {
 // Which bank sent this? The SMS sender ID (e.g. "AX-HDFCBK") is the reliable signal; the text is the fallback, with UPI IDs
 // removed first so "merchant@icici" in an HDFC message doesn't read as ICICI. Add a line here to support another bank.
 const BANKS = [
-  ['ICICI', /icici/i], ['SC', /stan\s?ch|standard chartered|\bscb|\bsc ?bank|18002586465|\byour a\/c (?:no\.\s*)?x+\d+ is (?:debited|credited) for\b/i],
+  ['ICICI', /icici/i], ['SC', /stan\s?ch|standard chartered|\bscb|\bsc ?bank|\bsc\.com\b|18002586465|\byour a\/c (?:no\.\s*)?x+\d+ is (?:debited|credited) for\b/i],
   ['HDFC', /hdfc/i], ['SBI', /\bsbi|state bank|cbssbi/i], ['AXIS', /axis ?b/i], ['KOTAK', /kotak/i], ['IDFC', /idfc/i], ['YES', /yes ?b(an)?k/i],
   ['INDUSIND', /indusind|indusb/i], ['BOB', /bank of baroda|bobtxn|bobsms|\bbaroda/i], ['PNB', /\bpnb|punjab national|punbn/i],
   ['PSB', /punjab ?(&|and) ?sind|psbank|\bpsb\d/i], ['CANARA', /canara|canbnk/i], ['UNION', /union bank|unionb|\buboi/i],
@@ -94,9 +94,28 @@ export const isNoise = text => { const s = String(text).normalize('NFKC'); retur
 // Banks send from registered headers (AX-HDFCBK); an ordinary phone number writing "debited" is a scam or a prank, and
 // the Shortcut forwards any SMS with that word. Such a message stays in Unrecognised and never becomes a transaction.
 const PHONE = /^\+?[\d\s()-]{10,}$/;
+// Bank alert emails written as labelled fields (Standard Chartered: "UPI Ref. No. : 6338… From VPA : you@oksbi … Payee Name:
+// Go Grab Currency: INR Amount: 80.00 … Transaction Status: COMPLETED Transaction Type: DR"). The UPI reference is the one
+// the bank's SMS carries, so the SMS and the email of one payment are one transaction (same id), whichever comes first.
+// Only the other side's name and UPI ID are kept: your own UPI ID is in every one and would read as a self-transfer.
+const LABELS = 'UPI Ref\\.? No\\.?|From VPA|Payer Name|To VPA|Payee Name|Currency|Amount|Remarks|Transaction Date|Transaction Status|Transaction Type|Reason for Failure';
+const field = (s, k) => s.match(new RegExp(`\\b(?:${k})\\s*:\\s*(.*?)\\s*(?=\\b(?:${LABELS})\\s*:|\\(|$)`, 'i'))?.[1];
+function parseLabelled(s, from, at) {
+  const type = field(s, 'Transaction Type'), amt = num(field(s, 'Amount') ?? ''), ref = field(s, 'UPI Ref\\.? No\\.?')?.match(/\d{12}/)?.[0];
+  if (!/^(?:DR|CR)\b/i.test(type ?? '') || !amt || !ref) return undefined; // some other kind of message
+  const bank = bankOf(s, from), dr = /^DR/i.test(type);
+  if (!bank || !/^(?:completed|success)/i.test(field(s, 'Transaction Status') ?? 'completed')) return null;
+  const name = field(s, dr ? 'Payee Name' : 'Payer Name'), vpa = field(s, dr ? 'To VPA' : 'From VPA');
+  const t = { date: parseDate(field(s, 'Transaction Date') ?? '') || localDate(at), amt, dir: dr ? 'dr' : 'cr', acct: `${bank}-?`,
+    desc: cleanDesc(name || vpa || 'UPI'), ref, raw: ['UPI', ref, name, vpa].filter(Boolean).join('/'), src: 'email', at, updatedAt: Date.now() };
+  return { ...t, id: idOf(t) };
+}
+
 export function parseSms(text, from = '', at = Date.now()) {
   if (PHONE.test(String(from ?? '').trim())) return null;
   const s = String(text).normalize('NFKC').replace(/\s+/g, ' ').trim(); // NFKC: 𝗌𝗉𝖾𝗇𝗍 (styled letters some banks use) → spent
+  const labelled = parseLabelled(s, from, at);
+  if (labelled !== undefined) return labelled;
   const amt = s.match(AMT), bank = bankOf(s, from);
   let dr = s.search(DR), cr = s.search(CR);
   if (dr < 0 && cr < 0) dr = s.search(DR2);
@@ -259,6 +278,7 @@ export function parseCas(text) {
 // anyBank: a UPI app's alert (e.g. "Dear SBI User, your A/c X4567…") about an account you hold at another bank is that account.
 export function resolveAcct(acct, known, anyBank = false) {
   const [bank, d] = acct.split('-'), digits = k => k.split('-')[1];
+  if (d === '?') { const mine = known.filter(k => k.startsWith(bank + '-') && /^\d{3,}$/.test(digits(k))); return mine.length === 1 ? mine[0] : acct; } // a message that names no account
   const same = k => k !== acct && /^\d{3,}$/.test(digits(k)) && /^\d{3,}$/.test(d) && (d.endsWith(digits(k)) || digits(k).endsWith(d));
   return known.find(k => k.startsWith(bank + '-') && same(k)) ?? (anyBank && known.filter(same).length === 1 ? known.find(same) : acct);
 }
@@ -284,7 +304,7 @@ export function addTxn(txns, t) {
       if (t.batch) old.claimedBy = t.batch;
       // Same transaction seen again: keep the original, but take the statement's balance and payee name (SC SMS has neither).
       if (t.src === 'stmt') Object.assign(old, { at: t.at, updatedAt: Date.now() }, t.bal != null ? { bal: t.bal } : {});
-      if (t.src === 'stmt' && /^A\/c \d+$/.test(old.desc) && t.desc) Object.assign(old, { desc: t.desc, updatedAt: Date.now() });
+      if ((t.src === 'stmt' || t.src === 'email') && /^A\/c \d+$/.test(old.desc) && t.desc && !vague(t.desc, t.raw)) Object.assign(old, { desc: t.desc, updatedAt: Date.now() });
       return false;
     }
   }
